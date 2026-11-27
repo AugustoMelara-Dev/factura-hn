@@ -1,5 +1,5 @@
 meta {
-  name: Autorizaciones registradas
+  name: Autorizaciones registradas (paginadas)
   type: http
   seq: 1
 }
@@ -9,6 +9,11 @@ get {
   auth: inherit
 }
 
+params:query {
+  ~limite: 1
+  ~cursor:
+}
+
 docs {
-  Autorizaciones registradas
+  Autorizaciones registradas (paginadas)
 }

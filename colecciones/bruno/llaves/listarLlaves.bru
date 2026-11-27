@@ -1,5 +1,5 @@
 meta {
-  name: Llaves del tenant (sin secretos)
+  name: Llaves del tenant (sin secretos, paginadas)
   type: http
   seq: 1
 }
@@ -9,6 +9,11 @@ get {
   auth: inherit
 }
 
+params:query {
+  ~limite: 1
+  ~cursor:
+}
+
 docs {
-  Llaves del tenant (sin secretos)
+  Llaves del tenant (sin secretos, paginadas)
 }

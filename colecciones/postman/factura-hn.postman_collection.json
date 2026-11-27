@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "factura-hn",
-    "description": "Facturación para Honduras según el Reglamento del Régimen de Facturación del SAR (Acuerdo 481-2017). Proyecto independiente, no afiliado al SAR. Fechas en America/Tegucigalpa.\n\nMontos: en la entrada, texto decimal (`\"57.50\"`, recomendado) o número. En la salida, número en lempiras con a lo sumo 2 decimales, calculado en centavos enteros: `Math.round(monto * 100)` da los centavos exactos. Para sumar montos, pásalos antes a centavos.\n\nRespuestas: cada recurso va envuelto con su nombre (`{ documento }`, `{ emisor }`, `{ llave, secreto }`…). Cada lista es `{ <plural>, hayMas, siguiente }`: si `hayMas`, pide la página siguiente con `?cursor=<siguiente>` (`limite` de 1 a 500, 100 por defecto).\n\nReglas para integrar (también en AGENTS.md, sección «Con la API REST»):\n1. La llave va solo en el servidor. Usa una llave de caja, atada a su punto de emisión.\n2. `POST /v1/documentos` lleva una Idempotency-Key estable por venta (el id del pedido o de la venta, nunca un valor nuevo por intento): un reintento devuelve la misma factura.\n3. 422 = reglas fiscales: muestra `errores[].mensaje` tal cual. Un 422 no consume número ni la clave: corrige y reintenta con la misma.\n4. Guarda el número y reimprime desde `/v1/documentos/{numero}.pdf|.html|.txt`; no recalcules.\n5. Webhooks: verifica `X-FacturaHN-Firma` (t=<unix>,v1=hex HMAC-SHA256(secreto, \"<t>.<cuerpo crudo>\"), 5 min de tolerancia; puede traer varios `v1` y basta con que uno verifique), descarta repetidos por `id` y responde 2xx solo cuando procesaste el aviso.\n\nColección generada de `packages/api/openapi.json` con `pnpm colecciones`: no la edites a mano.\nEntorno `demo`: `baseUrl` es la API local y `llave` la llave de caja que da `factura-hn-api demo llave --solo-llave`. En Bruno, `llave` sale de la variable de entorno `FHN_LLAVE` (o de un archivo `.env` en la carpeta de la colección, que no se versiona); en Postman es una variable secreta donde la pegas.",
+    "description": "Antes de pegar o usar la llave de prueba, desactiva **Automatically follow redirects** en **Settings → General** de Postman y mantenlo desactivado mientras uses la colección. El GET de comprobación no hereda el ajuste de «Emitir la factura». Si prefieres no cambiar el ajuste global, usa ese paso en Bruno: su GET usa `maxRedirects: 0`.\n\nFacturación para Honduras según el Reglamento del Régimen de Facturación del SAR (Acuerdo 481-2017). Proyecto independiente, no afiliado al SAR. Fechas en America/Tegucigalpa.\n\nMontos: en la entrada, texto decimal (`\"57.50\"`, recomendado) o número. Los totales de la factura están en la moneda del documento, con a lo sumo 2 decimales. En moneda extranjera, `equivalenteLempiras` expresa el ISV y el total en HNL. Las notas se emiten en HNL. Para sumar montos de una misma moneda, pásalos antes a centavos.\n\nRespuestas: cada recurso va envuelto con su nombre (`{ documento }`, `{ emisor }`, `{ llave, secreto }`…). Cada lista es `{ <plural>, hayMas, siguiente }`: si `hayMas`, pide la página siguiente con `?cursor=<siguiente>` (`limite` de 1 a 500, 100 por defecto).\n\nReglas para integrar (también en AGENTS.md, sección «Con la API REST»):\n1. La llave va solo en el servidor. Usa una llave de caja, atada a su punto de emisión.\n2. `POST /v1/documentos` lleva una Idempotency-Key estable por venta (el id del pedido o de la venta, nunca un valor nuevo por intento): un reintento devuelve la misma factura.\n3. 422 = reglas fiscales: muestra `errores[].mensaje` tal cual. Un 422 no consume número ni la clave: corrige y reintenta con la misma.\n4. Guarda el número y reimprime desde `/v1/documentos/{numero}.pdf|.html|.txt`; no recalcules.\n5. Webhooks: verifica `X-FacturaHN-Firma` (t=<unix>,v1=hex HMAC-SHA256(secreto, \"<t>.<cuerpo crudo>\"), 5 min de tolerancia; puede traer varios `v1` y basta con que uno verifique), descarta repetidos por `id` y responde 2xx solo cuando procesaste el aviso.\n\nColección generada de `packages/api/openapi.json` con `pnpm colecciones`: no la edites a mano.\nEntorno `demo`: `baseUrl` es la API local y `llave` la llave de caja que da `factura-hn-api demo llave --solo-llave`. En Bruno, `llave` sale de la variable de entorno `FHN_LLAVE` (o de un archivo `.env` en la carpeta de la colección, que no se versiona); en Postman es una variable secreta donde la pegas.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -41,7 +41,7 @@
   "item": [
     {
       "name": "Primera factura",
-      "description": "Los tres pasos de la primera factura, en el tenant `demo` (CAI ficticio, sin validez fiscal): qué puede hacer la llave, emitir y descargar el PDF. Cada envío de «Emitir» lleva una Idempotency-Key nueva y emite otra factura de prueba.",
+      "description": "Los tres pasos de la primera factura en un tenant de prueba (CAI ficticio, sin validez fiscal): qué puede hacer la llave, emitir y descargar el PDF. «Emitir» consulta la sesión con la misma llave antes de cada POST, incluso si ejecutas ese paso por separado.",
       "item": [
         {
           "name": "Sesión: qué falta para emitir",
@@ -88,7 +88,10 @@
                 "value": "application/json"
               }
             ],
-            "url": "{{baseUrl}}/v1/documentos",
+            "url": "{{urlEmisionVerificada}}",
+            "auth": {
+              "type": "noauth"
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"documento\": {\n    \"preciosIncluyenISV\": true,\n    \"lineas\": [\n      {\n        \"descripcion\": \"Café\",\n        \"cantidad\": \"2\",\n        \"precioUnitario\": \"57.50\"\n      }\n    ]\n  }\n}",
@@ -98,9 +101,39 @@
                 }
               }
             },
-            "description": "Emite la factura de `packages/api/ejemplos/factura.json`. La Idempotency-Key la pone el script previo de la colección (una nueva por envío). En tu sistema, la clave es el id de la venta: un reintento con la misma clave devuelve la misma factura."
+            "description": "Emite la factura de `packages/api/ejemplos/factura.json` solo si `GET /v1/sesion` confirma `modoTenant: prueba` y `puedeEmitir: true` con la misma llave `fhn_test_`. La Idempotency-Key la pone el script previo de la colección (una nueva por envío). En tu sistema, la clave es el id de la venta: un reintento con la misma clave devuelve la misma factura."
+          },
+          "protocolProfileBehavior": {
+            "followRedirects": false
           },
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.unset(\"numero\");",
+                  "pm.collectionVariables.unset(\"enlacePdf\");",
+                  "pm.variables.set(\"urlEmisionVerificada\", \"http://[invalido]\");",
+                  "const base = pm.variables.replaceIn(\"{{baseUrl}}\").replace(/\\/+$/, \"\");",
+                  "const llave = pm.variables.replaceIn(\"{{llave}}\");",
+                  "const mensaje = \"Emisión cancelada: la sesión debe confirmar un tenant de prueba habilitado para emitir.\";",
+                  "try {",
+                  "  if (!/^fhn_test_[A-Za-z0-9_-]+$/.test(llave)) throw new Error(mensaje);",
+                  "  const autorizacion = \"Bearer \" + llave;",
+                  "  const r = await pm.sendRequest({ method: \"GET\", url: base + \"/v1/sesion\", header: { Authorization: autorizacion } });",
+                  "  const sesion = r.code === 200 ? r.json().sesion : null;",
+                  "  if (sesion?.modoTenant !== \"prueba\" || sesion.puedeEmitir !== true) throw new Error(mensaje);",
+                  "  pm.variables.set(\"urlEmisionVerificada\", base + \"/v1/documentos\");",
+                  "  pm.request.headers.upsert({ key: \"Authorization\", value: autorizacion });",
+                  "} catch {",
+                  "  console.error(mensaje);",
+                  "  if (typeof pm.execution?.skipRequest === \"function\") pm.execution.skipRequest();",
+                  "  throw new Error(mensaje);",
+                  "}"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -108,8 +141,10 @@
                 "exec": [
                   "if (pm.response.code === 201) {",
                   "  const r = pm.response.json();",
-                  "  pm.collectionVariables.set(\"numero\", r.documento.numero);",
-                  "  pm.collectionVariables.set(\"enlacePdf\", r.enlaces.pdf);",
+                  "  if (r.documento.modo === \"prueba\") {",
+                  "    pm.collectionVariables.set(\"numero\", r.documento.numero);",
+                  "    pm.collectionVariables.set(\"enlacePdf\", r.enlaces.pdf);",
+                  "  }",
                   "}",
                   "",
                   "pm.test(\"emite la factura (201)\", function () {",
@@ -330,7 +365,7 @@
       "name": "Autorizaciones",
       "item": [
         {
-          "name": "Autorizaciones registradas",
+          "name": "Autorizaciones registradas (paginadas)",
           "request": {
             "method": "GET",
             "header": [],
@@ -342,9 +377,23 @@
               "path": [
                 "v1",
                 "autorizaciones"
+              ],
+              "query": [
+                {
+                  "key": "limite",
+                  "value": "1",
+                  "description": "Elementos por página (1-500). Por defecto 100.",
+                  "disabled": true
+                },
+                {
+                  "key": "cursor",
+                  "value": "",
+                  "description": "El valor `siguiente` de la página anterior.",
+                  "disabled": true
+                }
               ]
             },
-            "description": "Autorizaciones registradas"
+            "description": "Autorizaciones registradas (paginadas)"
           }
         },
         {
@@ -782,7 +831,7 @@
       "name": "Llaves",
       "item": [
         {
-          "name": "Llaves del tenant (sin secretos)",
+          "name": "Llaves del tenant (sin secretos, paginadas)",
           "request": {
             "method": "GET",
             "header": [],
@@ -794,9 +843,23 @@
               "path": [
                 "v1",
                 "llaves"
+              ],
+              "query": [
+                {
+                  "key": "limite",
+                  "value": "1",
+                  "description": "Elementos por página (1-500). Por defecto 100.",
+                  "disabled": true
+                },
+                {
+                  "key": "cursor",
+                  "value": "",
+                  "description": "El valor `siguiente` de la página anterior.",
+                  "disabled": true
+                }
               ]
             },
-            "description": "Llaves del tenant (sin secretos)"
+            "description": "Llaves del tenant (sin secretos, paginadas)"
           }
         },
         {
@@ -862,7 +925,7 @@
       "name": "Webhooks",
       "item": [
         {
-          "name": "Webhooks del tenant",
+          "name": "Webhooks del tenant (paginados)",
           "request": {
             "method": "GET",
             "header": [],
@@ -874,9 +937,23 @@
               "path": [
                 "v1",
                 "webhooks"
+              ],
+              "query": [
+                {
+                  "key": "limite",
+                  "value": "1",
+                  "description": "Elementos por página (1-500). Por defecto 100.",
+                  "disabled": true
+                },
+                {
+                  "key": "cursor",
+                  "value": "",
+                  "description": "El valor `siguiente` de la página anterior.",
+                  "disabled": true
+                }
               ]
             },
-            "description": "Webhooks del tenant"
+            "description": "Webhooks del tenant (paginados)"
           }
         },
         {
@@ -1011,7 +1088,7 @@
                 }
               ]
             },
-            "description": "Vuelve a poner una entrega en la cola\n\nUna entrega `FALLIDA` o `ENTREGADA` vuelve a `PENDIENTE` con el calendario de reintentos completo (unos 3 días) y sale en segundos, con el mismo `id`: el receptor la descarta si ya la procesó. Una `PENDIENTE` se adelanta a ahora y conserva sus intentos. 409 `WEBHOOK_INACTIVO` si el webhook está desactivado; 409 `ENTREGA_VENCIDA` si es una de `autorizacion.*` cuyo cuerpo ya se vació por retención (las de `documento.*` y `webhook.prueba` se borran: 404); 409 `LIMITE_PRUEBAS` si es una prueba y el webhook ya tiene 5 pendientes."
+            "description": "Vuelve a poner una entrega en la cola\n\nUna entrega `FALLIDA` o `ENTREGADA` vuelve a `PENDIENTE` con el calendario de reintentos completo (unos 3 días) y sale en segundos, con el mismo `id`: el receptor la descarta si ya la procesó. Una `PENDIENTE` conserva sus intentos y se adelanta si el worker no la tiene arrendada. 409 `WEBHOOK_INACTIVO` si el webhook está desactivado; 409 `ENTREGA_VENCIDA` si es una de `autorizacion.*` cuyo cuerpo ya se vació por retención (las de `documento.*` y `webhook.prueba` se borran: 404); 409 `LIMITE_PRUEBAS` si es una prueba y el webhook ya tiene 5 pendientes."
           }
         },
         {

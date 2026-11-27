@@ -1,5 +1,5 @@
 meta {
-  name: Webhooks del tenant
+  name: Webhooks del tenant (paginados)
   type: http
   seq: 1
 }
@@ -9,6 +9,11 @@ get {
   auth: inherit
 }
 
+params:query {
+  ~limite: 1
+  ~cursor:
+}
+
 docs {
-  Webhooks del tenant
+  Webhooks del tenant (paginados)
 }
