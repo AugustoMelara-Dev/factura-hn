@@ -251,10 +251,16 @@ describe('cálculo: la salida en lempiras es exacta', () => {
         const base: Record<TratamientoISV, bigint> = { ISV15: 0n, ISV18: 0n, GRAVADO0: 0n, EXENTO: 0n };
         for (const [l, isv] of partes) base[isv] += l * 100n;
         const total = (Object.keys(base) as TratamientoISV[]).reduce((s, k) => s + base[k] + impuestoArt9(base[k], tasaDe[k]), 0n);
-        const cabe = total <= MONTO_MAXIMO_CENTAVOS;
-        expect(validarLineas(ls).map((p) => p.codigo)).toEqual(cabe ? [] : ['MONTO_FUERA_DE_RANGO']);
-        if (cabe) expect(cent(calcularDocumento(ls).totales.total)).toBe(total);
-        else expect(() => calcularDocumento(ls)).toThrow(ErrorCalculo);
+        const problemas = validarLineas(ls);
+        if (total <= MONTO_MAXIMO_CENTAVOS) {
+          expect(problemas).toEqual([]);
+          expect(cent(calcularDocumento(ls).totales.total)).toBe(total);
+        } else {
+          expect(problemas.length).toBeGreaterThan(0);
+          // Si varios precios no se pueden representar, el SDK informa cada línea afectada.
+          for (const problema of problemas) expect(problema.codigo).toBe('MONTO_FUERA_DE_RANGO');
+          expect(() => calcularDocumento(ls)).toThrow(ErrorCalculo);
+        }
       }),
     );
   }, TIEMPO);

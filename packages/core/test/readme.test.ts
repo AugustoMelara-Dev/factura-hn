@@ -23,7 +23,7 @@ interface Fragmento {
 }
 
 export function fragmentosTS(archivo: string): Fragmento[] {
-  const texto = readFileSync(join(RAIZ, archivo), 'utf8');
+  const texto = readFileSync(join(RAIZ, archivo), 'utf8').replace(/\r\n/g, '\n');
   const fragmentos: Fragmento[] = [];
   const patron = /(?:<!--\s*declaraciones:([\s\S]*?)-->\s*\n)?```ts\n([\s\S]*?)```/g;
   for (let m = patron.exec(texto); m; m = patron.exec(texto)) {
@@ -89,7 +89,7 @@ describe('los fragmentos de código de la documentación compilan', () => {
   // Las páginas del sitio escritas a mano: cada bloque ```ts compila, archivo por archivo.
   // Solo las versionadas: las que se generan al construir (referencia/api…) salen de docs/ y se prueban allí.
   const paginas = execFileSync('git', ['ls-files', 'web/src/content/docs'], { cwd: RAIZ, encoding: 'utf8' })
-    .split('\n')
+    .split(/\r?\n/)
     .filter((f) => /\.mdx?$/.test(f) && fragmentosTS(f).length > 0);
   it('el sitio tiene páginas con código que se comprueba', () => {
     expect(paginas.length).toBeGreaterThan(5);

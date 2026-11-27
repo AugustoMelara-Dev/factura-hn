@@ -193,7 +193,7 @@ describe('cliente', () => {
     expect(errores(entrada({ cliente: { identificacion: { tipo: 'RTN', numero: '123' } } }))).toEqual([
       { codigo: 'CLIENTE_RTN', mensaje: 'RTN del cliente inválido (14 dígitos).', campo: 'cliente.identificacion' },
     ]);
-    expect(errores(entrada({ cliente: { identificacion: { tipo: 'RTN', numero: '99990000000002' } } }))).toEqual([]);
+    expect(errores(entrada({ cliente: { nombre: 'X', identificacion: { tipo: 'RTN', numero: '99990000000002' } } }))).toEqual([]);
     expect(errores(entrada({ cliente: { identificacion: { tipo: 'DNI', numero: '9999000000001' } } }))).toEqual([]);
     expect(errores(entrada({ cliente: { identificacion: { tipo: 'PASAPORTE', numero: 'X1' } } }))).toEqual([]);
   });

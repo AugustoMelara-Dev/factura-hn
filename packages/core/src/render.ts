@@ -88,6 +88,7 @@ const ESTILO_PRUEBA =
 function identificacionCliente(doc: DocumentoFiscal): string {
   const c = doc.cliente;
   if (c.rtn) return `RTN: ${formatearRTN(c.rtn)}`;
+  // En documentos antiguos, el RTN de identificación se imprimía tal como se guardó.
   if (c.identificacion) {
     const n = c.identificacion.tipo === 'DNI' ? formatearDNI(c.identificacion.numero) : c.identificacion.numero;
     return `${c.identificacion.tipo}: ${n}`;

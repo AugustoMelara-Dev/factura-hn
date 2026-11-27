@@ -41,6 +41,7 @@ export {
 export type { PartesNumero } from './numeracion';
 export {
   esRTNValido,
+  rtnDelCliente,
   esDNIValido,
   esCAIValido,
   formatearRTN,

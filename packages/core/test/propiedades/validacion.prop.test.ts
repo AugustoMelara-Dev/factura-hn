@@ -79,13 +79,13 @@ describe('validación: CAI', () => {
     fc.assert(fc.property(fc.string(), (s) => normalizarCAI(normalizarCAI(s)) === normalizarCAI(s)));
   }, TIEMPO);
 
-  it('sin caiEstricto, CAI_FORMATO ⇔ tras recortar queda un carácter que no es letra, dígito o guion (Art. 4 num. 7)', () => {
+  it('sin caiEstricto, CAI_FORMATO ⇔ no empieza con letra o dígito, o tiene un carácter que no es letra, dígito o guion (Art. 4 num. 7)', () => {
     const aut = (cai: string): AutorizacionCAI => ({ cai, tipoDocumento: '01', establecimiento: '000', puntoEmision: '001', rangoInicial: 1, rangoFinal: 10, fechaLimiteEmision: '2027-06-30' });
     fc.assert(
       fc.property(fc.string({ unit: fc.constantFrom('A', 'b', '1', '-', ' ', '.', 'é', 'Z', '0') }), (cai) => {
         fc.pre(cai.trim() !== '');
         const codigos = validarAutorizacion(aut(cai)).map((p) => p.codigo);
-        expect(codigos.includes('CAI_FORMATO')).toBe(!/^[0-9A-Z-]+$/.test(cai.trim().toUpperCase()));
+        expect(codigos.includes('CAI_FORMATO')).toBe(!/^[0-9A-Z][0-9A-Z-]*$/.test(cai.trim().toUpperCase()));
       }),
     );
   }, TIEMPO);

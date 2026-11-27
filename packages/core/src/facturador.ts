@@ -7,9 +7,9 @@
  */
 import { calcularDocumento } from './calculo';
 import { congelar } from './inmutable';
-import { ErrorValidacion, validarEmisor } from './documento';
-import { anular, buscarDocumento, emitir, exigirAlmacen, registrarAutorizacion } from './emision';
-import { esNumeroValido, formatearNumero, parsearNumero } from './numeracion';
+import { datosDelEmisor, ErrorValidacion, validarEmisor } from './documento';
+import { anular, buscarDocumento, emitirConOriginal, exigirAlmacen, registrarAutorizacion } from './emision';
+import { rtnDelCliente } from './identificacion';
 import type { LibroContable } from './exportacion';
 import type { AlmacenFiscal, FiltroDocumentos, TransaccionFiscal } from './almacen';
 import type { Monto } from './dinero';
@@ -19,6 +19,7 @@ import type {
   DocumentoEntrada,
   DocumentoFiscal,
   Emisor,
+  Exoneracion,
   LineaEntrada,
   ReferenciaDocumento,
 } from './tipos';
@@ -70,6 +71,8 @@ export interface NotaEntrada {
   /** Completa o reemplaza la referencia tomada del original. */
   referencia?: Partial<ReferenciaDocumento>;
   preciosIncluyenISV?: boolean;
+  /** Exoneración de esta nota, si corresponde. No se hereda del original. */
+  exoneracion?: Exoneracion;
   observaciones?: string;
 }
 
@@ -125,7 +128,7 @@ export function crearFacturador(config: ConfigFacturador): Facturador {
   const problemas = validarEmisor(config.emisor);
   if (problemas.length) throw new ErrorValidacion(problemas);
   const almacen = config.almacen;
-  const emisor = congelar(structuredClone(config.emisor));
+  const emisor = congelar(datosDelEmisor(config.emisor));
   const establecimiento = tres(config.establecimiento ?? '000');
   const puntoEmision = tres(config.puntoEmision ?? '001');
   const opcionesDocumento = {
@@ -134,8 +137,12 @@ export function crearFacturador(config: ConfigFacturador): Facturador {
     ...(config.caiEstricto !== undefined ? { caiEstricto: config.caiEstricto } : {}),
   };
 
-  const emitirEntrada = (entrada: DocumentoEntrada, o: OpcionesOperacion = {}) =>
-    emitir(entrada, {
+  const emitirEntrada = (
+    entrada: DocumentoEntrada,
+    o: OpcionesOperacion = {},
+    completar?: Parameters<typeof emitirConOriginal>[2],
+  ) =>
+    emitirConOriginal(entrada, {
       almacen,
       establecimiento,
       puntoEmision,
@@ -146,43 +153,49 @@ export function crearFacturador(config: ConfigFacturador): Facturador {
       ...(o.operador !== undefined ? { operador: o.operador } : {}),
       ...(o.alEmitir ? { alEmitir: o.alEmitir } : {}),
       ...(config.libroContable ? { libroContable: config.libroContable } : {}),
-    });
+    }, completar);
 
-  const nota = async (tipoDocumento: '06' | '07', n: NotaEntrada, o?: OpcionesOperacion) => {
-    const numero = n.original && esNumeroValido(n.original) ? formatearNumero(parsearNumero(n.original)) : n.original;
-    const original = numero ? await buscarDocumento(almacen, numero) : null;
-    let cliente = n.cliente;
-    let referencia: Partial<ReferenciaDocumento> = { ...n.referencia };
-    let preciosIncluyenISV = n.preciosIncluyenISV;
-    if (original) {
-      // Lo que la nota repite del original (Arts. 26 y 28 num. 1-3). `emitir` lo vuelve a comparar con lo guardado.
-      const { nombreImpreso: _impreso, ...delOriginal } = original.cliente;
-      cliente ??= delOriginal;
-      referencia = {
-        cai: original.cai,
-        numero: original.numero,
-        fecha: original.fechaEmision,
-        ...(original.moneda !== 'HNL' ? { moneda: original.moneda, tipoCambio: original.tipoCambio } : {}),
-        ...n.referencia,
-      };
-      preciosIncluyenISV ??= original.preciosIncluyenISV;
-    } else {
-      referencia = { numero, ...n.referencia };
-    }
-    return emitirEntrada(
+  const nota = (tipoDocumento: '06' | '07', n: NotaEntrada, o?: OpcionesOperacion) =>
+    emitirEntrada(
       {
         tipoDocumento,
         emisor,
         lineas: n.lineas,
         motivo: n.motivo,
-        referencia: referencia as ReferenciaDocumento,
-        ...(cliente ? { cliente } : {}),
-        preciosIncluyenISV: preciosIncluyenISV ?? config.preciosIncluyenISV ?? false,
+        referencia: { ...n.referencia, numero: n.referencia?.numero ?? n.original } as ReferenciaDocumento,
+        ...(n.cliente ? { cliente: n.cliente } : {}),
+        ...(n.exoneracion !== undefined ? { exoneracion: n.exoneracion } : {}),
+        preciosIncluyenISV: n.preciosIncluyenISV ?? config.preciosIncluyenISV ?? false,
         ...(n.observaciones ? { observaciones: n.observaciones } : {}),
       },
       o,
+      {
+        numero: n.original,
+        entrada: (entrada, original) => {
+          if (!original) return entrada;
+          const { nombre, identificacion, direccion } = original.cliente;
+          const rtn = rtnDelCliente(original.cliente);
+          const cliente = entrada.cliente ?? {
+            ...(nombre !== undefined ? { nombre } : {}),
+            ...(rtn !== undefined ? { rtn } : {}),
+            ...(identificacion && identificacion.tipo !== 'RTN' ? { identificacion } : {}),
+            ...(direccion !== undefined ? { direccion } : {}),
+          };
+          const { cai, fecha, moneda, tipoCambio } = entrada.referencia!;
+          return {
+            ...entrada,
+            cliente,
+            referencia: {
+              ...entrada.referencia!,
+              cai: cai ?? original.cai,
+              fecha: fecha ?? original.fechaEmision,
+              ...(original.moneda !== 'HNL' ? { moneda: moneda ?? original.moneda, tipoCambio: tipoCambio ?? original.tipoCambio } : {}),
+            },
+            preciosIncluyenISV: n.preciosIncluyenISV ?? original.preciosIncluyenISV,
+          };
+        },
+      },
     );
-  };
 
   return {
     almacen,

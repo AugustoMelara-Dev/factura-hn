@@ -49,6 +49,17 @@ describe('un documento real no cambia en nada (byte por byte)', () => {
     'nota.pdfticket': '204d9170a2c05cca6453d4a0395242ae9eaa6b99f18e48864a76e135e5d3f6e4',
   };
 
+  it('reimprime byte por byte el RTN histórico guardado solo en identificacion', async () => {
+    const doc: DocumentoFiscal = {
+      ...documentosReales().simple,
+      cliente: { nombre: 'Cliente', nombreImpreso: 'Cliente', identificacion: { tipo: 'RTN', numero: '99990000000002' } },
+    };
+    expect(huella(renderizarHTML(doc))).toBe('40e3b8f683404fb01c6a81636da5544ed623633945943fe438123fd233ea8363');
+    expect(huella(renderizarTexto(doc))).toBe('a7dfb329b25400ffb5b42363a3747bf6139832e42d4fa18eb78675e9bb30b80a');
+    expect(huella(await renderizarPDF(doc))).toBe('1179e95054471b5e4d74282e39b1f1261f109c30fa0a49cf5b767dcb62ba51ec');
+    expect(huella(await renderizarPDF(doc, { formato: 'ticket' }))).toBe('306da186264780c1313155fc5a00affcee2e828db93fb7104ad51134e91f214a');
+  });
+
   it('HTML, texto y PDF (carta y ticket) dan los mismos bytes que antes', async () => {
     for (const [n, d] of Object.entries(documentosReales())) {
       expect(huella(renderizarHTML(d)), `${n}.html`).toBe(BASE[`${n}.html`]);

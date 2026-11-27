@@ -94,6 +94,8 @@ export interface TransaccionFiscal {
   /**
    * Bloquea la serie del identificador hasta el fin de la transacción (en Postgres: `SELECT … FOR UPDATE`;
    * en SQLite: `BEGIN IMMEDIATE`) y devuelve su estado. Si la serie no existe, la crea vacía.
+   * Al emitir una nota, el núcleo bloquea también la serie referenciada, aunque todavía no tenga documentos.
+   * Las lecturas posteriores al bloqueo deben ver lo confirmado por quien bloqueó esa serie antes.
    */
   bloquearSerie(identificador: string): Promise<EstadoSerie>;
   /** Todas las autorizaciones del identificador, vencidas incluidas, ordenadas por `rangoInicial`. */

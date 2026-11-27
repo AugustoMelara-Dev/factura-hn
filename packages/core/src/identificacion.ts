@@ -2,6 +2,7 @@
  * Validaciones de formato de RTN, DNI y CAI.
  * Solo se valida el formato; la existencia y vigencia se consultan en el SAR / RNP.
  */
+import type { Cliente } from './tipos';
 
 /** Quita guiones y espacios. */
 export function limpiarIdentificador(valor: string): string {
@@ -11,6 +12,16 @@ export function limpiarIdentificador(valor: string): string {
 /** RTN: 14 dígitos. */
 export function esRTNValido(rtn: string): boolean {
   return /^\d{14}$/.test(limpiarIdentificador(rtn));
+}
+
+/**
+ * RTN canónico del adquirente. En documentos anteriores, `identificacion` podía guardar un RTN sin `rtn`.
+ * Si un documento antiguo lleva ambos, prevalece el RTN explícito, como en su impreso original.
+ */
+export function rtnDelCliente(cliente?: Pick<Cliente, 'rtn' | 'identificacion'>): string | undefined {
+  const candidatos = [cliente?.rtn, cliente?.identificacion?.tipo === 'RTN' ? cliente.identificacion.numero : undefined];
+  const rtn = candidatos.find((v) => typeof v === 'string' && esRTNValido(v));
+  return rtn === undefined ? undefined : limpiarIdentificador(rtn);
 }
 
 /** DNI hondureño: 13 dígitos (DDMM-AAAA-NNNNN). */
@@ -47,7 +58,7 @@ export function normalizarCAI(cai: string): string {
  * Forma mínima por defecto: solo letras, dígitos y guiones, después de recortar los espacios del
  * inicio y del final (`normalizarCAI`). Un espacio u otro carácter en medio es error.
  */
-export const PATRON_CAI_BASICO = /^[0-9A-Z-]+$/;
+export const PATRON_CAI_BASICO = /^[0-9A-Z][0-9A-Z-]*$/;
 
 export function esCAIValido(cai: string): boolean {
   return PATRON_CAI.test(normalizarCAI(cai));

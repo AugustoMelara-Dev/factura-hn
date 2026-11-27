@@ -8,6 +8,7 @@
  */
 import { centavosATexto, deCentavos, dividirRedondeando, escaladoATexto, parsearDecimal, redondearDecimal, textoSeguroCSV } from './dinero';
 import { separarDocumentosDePrueba } from './exportacion';
+import { rtnDelCliente } from './identificacion';
 import type { ResumenDocumento } from './tipos';
 
 export interface FilaLibroVentas {
@@ -63,7 +64,7 @@ export function filaLibroVentas(doc: ResumenDocumento): FilaLibroVentas {
     numero: doc.numero,
     cai: doc.cai,
     clienteNombre: doc.cliente.nombreImpreso,
-    clienteRTN: doc.cliente.rtn ?? '',
+    clienteRTN: rtnDelCliente(doc.cliente) ?? '',
     moneda: doc.moneda,
     tipoCambio: extranjera ? Number(escaladoATexto(tc, 6)) : null,
     totalMonedaOriginal: anulado ? 0 : signo * t.total,
@@ -138,8 +139,10 @@ export function lineaLibroVentasCSV(f: FilaLibroVentas): string {
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const m = (v: number) => centavosATexto(redondearDecimal(v, 2));
-  return [f.fecha, f.tipoDocumento, f.numero, f.cai, textoSeguroCSV(f.clienteNombre), textoSeguroCSV(f.clienteRTN),
+  return [textoSeguroCSV(f.fecha), textoSeguroCSV(f.tipoDocumento), textoSeguroCSV(f.numero), textoSeguroCSV(f.cai),
+    textoSeguroCSV(f.clienteNombre), textoSeguroCSV(f.clienteRTN),
     m(f.importeExonerado), m(f.importeExento), m(f.importeGravado0), m(f.importeGravado15), m(f.importeGravado18),
     m(f.isv15), m(f.isv18), m(f.total), f.anulado ? 'SI' : 'NO',
-    f.moneda, f.tipoCambio === null ? '' : escaladoATexto(parsearDecimal(f.tipoCambio, 6), 6), m(f.totalMonedaOriginal)].map(q).join(',') + '\n';
+    textoSeguroCSV(f.moneda), f.tipoCambio === null ? '' : escaladoATexto(parsearDecimal(f.tipoCambio, 6), 6),
+    m(f.totalMonedaOriginal)].map(q).join(',') + '\n';
 }

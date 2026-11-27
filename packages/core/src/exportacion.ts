@@ -14,6 +14,7 @@
  */
 import { centavosATexto, redondearDecimal, textoSeguroCSV } from './dinero';
 import type { TransaccionFiscal } from './almacen';
+import { rtnDelCliente } from './identificacion';
 import { esDocumentoDePrueba } from './modo';
 import type { DocumentoFiscal, ResumenDocumento } from './tipos';
 
@@ -46,7 +47,7 @@ function fila(d: ResumenDocumento): Record<(typeof COLUMNAS)[number], string> {
     cai: d.cai,
     estado: d.estado,
     emisorRTN: d.emisor.rtn,
-    clienteRTN: d.cliente.rtn ?? '',
+    clienteRTN: rtnDelCliente(d.cliente) ?? '',
     clienteNombre: d.cliente.nombreImpreso,
     moneda: d.moneda,
     exonerado: monto(t.importeExonerado),
@@ -126,7 +127,7 @@ export function lineaExportacion(d: ResumenDocumento, formato: FormatoExportacio
       return JSON.stringify(d) + '\n';
     case 'csv': {
       const f = fila(d);
-      return COLUMNAS.map((c) => comillasCSV(TEXTO_CSV.has(c) ? textoSeguroCSV(f[c]) : f[c])).join(',') + '\n';
+      return COLUMNAS.map((c) => comillasCSV(MONTOS_CSV.has(c) ? f[c] : textoSeguroCSV(f[c]))).join(',') + '\n';
     }
     case 'txt': {
       const f = fila(d);
@@ -137,7 +138,9 @@ export function lineaExportacion(d: ResumenDocumento, formato: FormatoExportacio
   }
 }
 
-const TEXTO_CSV = new Set<string>(['clienteNombre', 'clienteRTN', 'motivoAnulacion', 'referencia']);
+const MONTOS_CSV = new Set<(typeof COLUMNAS)[number]>([
+  'exonerado', 'exento', 'gravado0', 'gravado15', 'gravado18', 'isv15', 'isv18', 'descuentos', 'total', 'tipoCambio',
+]);
 const comillasCSV = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
 /**
@@ -157,7 +160,8 @@ export class ErrorExportacion extends SyntaxError {
 
 /**
  * Lee un archivo `jsonl` de `exportarTexto` y devuelve los documentos tal como se exportaron. Una línea que no es
- * JSON, o que no es un objeto, lanza `ErrorExportacion` con su número.
+ * JSON, o que no es un objeto, lanza `ErrorExportacion` con su número. Solo para exportaciones de confianza:
+ * el lector conserva los documentos tal como vienen y no valida su estructura fiscal ni los guarda en el almacén.
  */
 export function leerExportacionJSONL(texto: string): DocumentoFiscal[] {
   const docs: DocumentoFiscal[] = [];

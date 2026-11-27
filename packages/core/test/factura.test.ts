@@ -214,7 +214,8 @@ describe('validación', () => {
     for (const cai of ['A1B2 C3-D4', 'A1B2C3_D4', 'A1B2C3-D4.', 'A1B2C3/D4']) {
       expect(validarEntrada(base(), { ...AUT, cai }).errores.map((e) => e.codigo)).toEqual(['CAI_FORMATO']);
     }
-    for (const cai of ['A1B2C3--D4', '-A1B2', 'a1b2c3-d4']) expect(validarEntrada(base(), { ...AUT, cai }).ok).toBe(true);
+    for (const cai of ['A1B2C3--D4', 'a1b2c3-d4']) expect(validarEntrada(base(), { ...AUT, cai }).ok).toBe(true);
+    expect(validarEntrada(base(), { ...AUT, cai: '-A1B2' }).errores.map((e) => e.codigo)).toEqual(['CAI_FORMATO']);
   });
   it('Art. 4 num. 7: un CAI pegado con espacios alrededor se normaliza sin error', async () => {
     const pegado = `  ${AUT.cai.toLowerCase()} \t\n`;

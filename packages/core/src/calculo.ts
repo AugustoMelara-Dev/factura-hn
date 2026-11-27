@@ -39,6 +39,8 @@ export const MONTO_MAXIMO_CENTAVOS = 10n ** 15n - 1n;
 export const ESCALA_CANTIDAD = 4;
 export const ESCALA_PRECIO = 4;
 
+const MAXIMO_ENTERO_REPRESENTABLE = BigInt(Number.MAX_SAFE_INTEGER);
+
 export interface OpcionesCalculo {
   preciosIncluyenISV?: boolean;
   /** Si el adquirente está exonerado, lo gravado pasa a "importe exonerado" sin ISV. */
@@ -76,6 +78,17 @@ function bruto(l: LineaLeida): bigint {
   return dividirRedondeando(l.cantidad * l.precio, 1_000_000n);
 }
 
+/** El decimal exacto debe sobrevivir a la representación numérica del documento y a su lectura posterior. */
+function decimalRepresentable(valor: bigint, escala: number): boolean {
+  if (valor > MAXIMO_ENTERO_REPRESENTABLE * 10n ** BigInt(escala)) return false;
+  try {
+    return parsearDecimal(Number(escaladoATexto(valor, escala)), escala) === valor;
+  } catch (e) {
+    if (e instanceof ErrorMonto) return false;
+    throw e;
+  }
+}
+
 function leerLinea(l: LineaEntrada, i: number, problemas: Problema[]): LineaLeida | null {
   const campo = `lineas[${i}]`;
   const n = i + 1;
@@ -99,6 +112,18 @@ function leerLinea(l: LineaEntrada, i: number, problemas: Problema[]): LineaLeid
   }
   if (!ok) return null;
   const leida = { cantidad: cantidad as bigint, precio: precio as bigint, descuento: descuento as bigint };
+  const magnitudes = [
+    ['cantidad', 'la cantidad', decimalRepresentable(leida.cantidad, ESCALA_CANTIDAD)],
+    ['precioUnitario', 'el precio unitario', decimalRepresentable(leida.precio, ESCALA_PRECIO)],
+    ['descuento', 'el descuento', leida.descuento <= MONTO_MAXIMO_CENTAVOS],
+  ] as const;
+  for (const [propiedad, nombre, representable] of magnitudes) {
+    if (!representable) {
+      problemas.push({ codigo: 'MONTO_FUERA_DE_RANGO', mensaje: `Línea ${n}: ${nombre} supera la magnitud o precisión que el SDK puede guardar e imprimir sin pérdida.`, campo: `${campo}.${propiedad}` });
+      ok = false;
+    }
+  }
+  if (!ok) return null;
   if (leida.descuento > bruto(leida)) {
     problemas.push({ codigo: 'LINEA_DESCUENTO', mensaje: `Línea ${n}: el descuento supera el importe de la línea.`, campo });
     return null;
@@ -114,6 +139,7 @@ export function validarLineas(lineas: LineaEntrada[]): Problema[] {
   }
   // Importe neto por grupo de tasa: el tope se mide con el ISV que corresponde a cada grupo.
   const grupos = { ISV15: 0n, ISV18: 0n, sinISV: 0n };
+  let descuentos = 0n;
   let leidas = true;
   lineas.forEach((l, i) => {
     const campo = `lineas[${i}]`;
@@ -123,8 +149,10 @@ export function validarLineas(lineas: LineaEntrada[]): Problema[] {
       problemas.push({ codigo: 'LINEA_ISV', mensaje: `Línea ${i + 1}: tratamiento ISV inválido "${l.isv}".`, campo });
     const leida = leerLinea(l, i, problemas);
     const grupo = l.isv === 'EXENTO' || l.isv === 'GRAVADO0' ? 'sinISV' : l.isv === undefined || l.isv === 'ISV15' ? 'ISV15' : 'ISV18';
-    if (leida) grupos[grupo] += bruto(leida) - leida.descuento;
-    else leidas = false;
+    if (leida) {
+      grupos[grupo] += bruto(leida) - leida.descuento;
+      descuentos += leida.descuento;
+    } else leidas = false;
   });
   // Tope técnico, no fiscal (ver MONTO_MAXIMO_CENTAVOS). Se mide el total con el ISV de cada grupo de tasa sumado
   // aparte (precios sin ISV y sin exoneración): con el ISV incluido en el precio o con exoneración, el total real
@@ -135,6 +163,13 @@ export function validarLineas(lineas: LineaEntrada[]): Problema[] {
     problemas.push({
       codigo: 'MONTO_FUERA_DE_RANGO',
       mensaje: `El total de las líneas con su ISV sería L ${centavosATexto(totalMaximo)}: supera el máximo que se puede emitir, L ${centavosATexto(MONTO_MAXIMO_CENTAVOS)}.`,
+      campo: 'lineas',
+    });
+  }
+  if (descuentos > MONTO_MAXIMO_CENTAVOS) {
+    problemas.push({
+      codigo: 'MONTO_FUERA_DE_RANGO',
+      mensaje: `La suma de los descuentos supera el máximo que se puede guardar e imprimir sin pérdida: ${centavosATexto(MONTO_MAXIMO_CENTAVOS)}.`,
       campo: 'lineas',
     });
   }
