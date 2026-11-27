@@ -6,6 +6,14 @@ cajas de la red local emiten contra el mismo correlativo, y los documentos queda
 
 Necesitas Docker con Compose v2 y unos 300 MB de disco para las imágenes.
 
+Compose y CI usan el mismo índice oficial de PostgreSQL, fijado por digest. En la imagen
+16.16-alpine3.24 para `linux/amd64`, el entrypoint usa `gosu` solo al arrancar como `root`:
+cambia al usuario `postgres` y lo reemplaza por el proceso de arranque. `gosu` no atiende
+consultas SQL ni peticiones de la API. El escaneo marca CVE-2025-68121 en la versión de Go
+con que se compiló; en el binario examinado no se identificaron funciones de `crypto/tls`
+ni una ruta a la reanudación TLS afectada. El aviso sigue en el inventario. Esta evaluación
+no se extiende a las bibliotecas que sí usa el servidor, como OpenSSL y libxml2.
+
 ## Probar en 2 minutos
 
 ```bash

@@ -8,7 +8,7 @@
 # Para un negocio, usa además -f docker-compose.negocio.yml (proyecto y volumen distintos, con contraseñas).
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
     environment:
       POSTGRES_DB: factura_hn
