@@ -13,8 +13,8 @@ import http from 'node:http';
 import type net from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CABECERAS_DOCS, HTML_DOCS } from '../../src/docs';
-import { CofreSecretos, despacharWebhooks } from '../../src/webhooks';
-import { cerrarPool, poolPrueba, ROL, tenantListo, venta } from '../ayuda';
+import { despacharWebhooks } from '../../src/webhooks';
+import { cerrarPool, cofrePrueba, poolPrueba, ROL, tenantListo, venta } from '../ayuda';
 import { conBase, emitir, json } from './comun';
 
 afterAll(cerrarPool);
@@ -33,7 +33,7 @@ async function entregarA(manejador: Manejador, tiempoMaximo = 3000) {
     const w = (await json(await t.admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:${puerto}/hook`, eventos: ['documento.emitido'] }))).webhook;
     await emitir(t.admin, venta());
     const inicio = Date.now();
-    await despacharWebhooks({ pool: await poolPrueba(), rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [t.tenant], tiempoMaximo });
+    await despacharWebhooks({ pool: await poolPrueba(), rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [t.tenant], tiempoMaximo });
     const ms = Date.now() - inicio;
     const texto = await (await t.admin('GET', `/v1/webhooks/${w.id}/entregas`)).text();
     return { ms, texto, entrega: JSON.parse(texto).entregas[0] };

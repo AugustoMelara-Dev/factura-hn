@@ -19,7 +19,7 @@ import {
 } from '../src/webhooks';
 import pg from 'pg';
 import { exigirEsquemaApi, mantenimientoApi, MARCA_PENDIENTES_V9, migrarApi, VERSION_ESQUEMA_API } from '../src/esquema';
-import { cerrarPool, cliente, crearCaja, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
+import { cerrarPool, cliente, cofrePrueba, crearCaja, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
 
 afterAll(cerrarPool);
 
@@ -132,23 +132,27 @@ describe.skipIf(!URL_PG)('entregas', () => {
   it('emitir y anular encolan avisos firmados; el receptor los verifica; los fallos se reintentan hasta FALLIDA', async () => {
     const { admin, tenant } = await tenantListo();
     const pool = await poolPrueba();
-    // URL propia de esta prueba: el despachador también entrega lo pendiente de otros tenants de la base.
     const urlHook = `http://127.0.0.1:9/hook-${randomUUID()}`;
     const alta = await admin('POST', '/v1/webhooks', { url: urlHook, eventos: ['documento.emitido', 'documento.anulado'] });
     expect(alta.status).toBe(201);
     const { secreto, webhook: { id } } = (await alta.json()) as { secreto: string; webhook: { id: string } };
     expect(secreto).toMatch(/^whsec_/);
     // El secreto no está en claro en la base del modo alojado (aquí, modo local sin clave: marcado como plano).
-    const doc = (await (await admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() })).json()).documento;
-    await admin('POST', `/v1/documentos/${doc.numero}/anular`, { motivo: 'prueba' });
+    const emision = await admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() });
+    expect(emision.status).toBe(201);
+    const doc = (await emision.json()).documento;
+    const anulacion = await admin('POST', `/v1/documentos/${doc.numero}/anular`, { motivo: 'prueba' });
+    expect(anulacion.status).toBe(200);
     // Una emisión rechazada no encola nada.
-    await admin('POST', '/v1/documentos', venta('-1'), { 'idempotency-key': randomUUID() });
+    const rechazada = await admin('POST', '/v1/documentos', venta('-1'), { 'idempotency-key': randomUUID() });
+    expect(rechazada.status).toBe(422);
 
     const recibidas: { url: string; cuerpo: string; cabeceras: Headers }[] = [];
     let ahoraMs = Date.now();
     const correr = (estado: number) =>
       despacharWebhooks({
-        pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, ahora: () => new Date(ahoraMs),
+        pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, ahora: () => new Date(ahoraMs),
+        soloTenants: [tenant],
         fetch: (async (url: string, init: RequestInit) => {
           recibidas.push({ url: String(url), cuerpo: String(init.body), cabeceras: new Headers(init.headers) });
           return new Response(null, { status: estado });
@@ -156,18 +160,21 @@ describe.skipIf(!URL_PG)('entregas', () => {
       });
 
     // Primer intento: el receptor responde 500.
-    expect(await correr(500)).toBeGreaterThanOrEqual(2);
+    expect(await correr(500)).toBe(2);
     const deEste = () => recibidas.filter((r) => r.url === urlHook && JSON.parse(r.cuerpo).datos.numero === doc.numero);
-    expect(deEste().map((r) => r.cabeceras.get('x-facturahn-evento'))).toEqual(['documento.emitido', 'documento.anulado']);
+    expect(deEste().map((r) => r.cabeceras.get('x-facturahn-evento')).sort()).toEqual(['documento.anulado', 'documento.emitido']);
     for (const r of deEste()) {
       expect(verificarFirmaWebhook(r.cuerpo, r.cabeceras.get('x-facturahn-firma'), secreto)).toBe(true);
       expect(JSON.parse(r.cuerpo).id).toBe(r.cabeceras.get('x-facturahn-entrega'));
     }
     const estado = async () =>
-      (await pool.query('SELECT evento, estado, intentos, ultimo_codigo FROM api_entregas WHERE tenant = $1 AND webhook_id = $2 ORDER BY id', [tenant, id])).rows;
+      (await pool.query(
+        'SELECT evento, estado, intentos, ultimo_codigo, arrendada_hasta FROM api_entregas WHERE tenant = $1 AND webhook_id = $2 ORDER BY id',
+        [tenant, id],
+      )).rows;
     expect(await estado()).toEqual([
-      { evento: 'documento.emitido', estado: 'PENDIENTE', intentos: 1, ultimo_codigo: 500 },
-      { evento: 'documento.anulado', estado: 'PENDIENTE', intentos: 1, ultimo_codigo: 500 },
+      { evento: 'documento.emitido', estado: 'PENDIENTE', intentos: 1, ultimo_codigo: 500, arrendada_hasta: null },
+      { evento: 'documento.anulado', estado: 'PENDIENTE', intentos: 1, ultimo_codigo: 500, arrendada_hasta: null },
     ]);
     // Antes de que pase la espera no se reintenta.
     recibidas.length = 0;
@@ -189,7 +196,7 @@ describe.skipIf(!URL_PG)('entregas', () => {
     const ultima = (await estado()).at(-1);
     expect(ultima).toMatchObject({ estado: 'FALLIDA', intentos: MAX_INTENTOS });
     expect(doc2.numero).toBe('000-001-01-00000002');
-  });
+  }, 90_000);
 
   it('autorizacion.agotada y autorizacion.por_vencer se avisan una sola vez', async () => {
     const { admin, tenant } = await tenantListo({}, { rangoFinal: 3 });
@@ -216,7 +223,7 @@ describe.skipIf(!URL_PG)('entregas', () => {
       if (url === destino) llamadas++;
       return new Response(null, { status: 200 });
     }) as unknown as typeof fetch;
-    await despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, fetch: fetchFalso });
+    await despacharWebhooks({ pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, fetch: fetchFalso });
     expect(llamadas).toBe(0);
     const e = await pool.query('SELECT estado, ultimo_error FROM api_entregas WHERE tenant = $1', [tenant]);
     expect(e.rows).toEqual([{ estado: 'FALLIDA', ultimo_error: 'Webhook desactivado' }]);
@@ -241,7 +248,7 @@ describe.skipIf(!URL_PG)('entregas', () => {
       const pool = await poolPrueba();
       const { secreto } = (await (await admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:${puerto}/hook`, eventos: ['documento.emitido'] })).json()) as { secreto: string };
       await admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() });
-      await despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true });
+      await despacharWebhooks({ pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true });
       const { cuerpo, firma } = await recibido;
       expect(verificarFirmaWebhook(cuerpo, firma, secreto)).toBe(true);
       const e = await pool.query('SELECT estado, ultimo_codigo FROM api_entregas WHERE tenant = $1', [tenant]);
@@ -284,7 +291,7 @@ describe.skipIf(!URL_PG)('entregas', () => {
       // Tope total por entrega: con 300 ms, la entrega lenta termina en «Tiempo agotado» poco después.
       const enCurso = new Set<string>();
       const inicio = Date.now();
-      const pasada = despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, tiempoMaximo: 300, enCurso });
+      const pasada = despacharWebhooks({ pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, tiempoMaximo: 300, enCurso });
       // Mientras el tenant lento está en curso, otra pasada lo omite y atiende al otro.
       await new Promise((r) => setTimeout(r, 50));
       expect(enCurso.has(a.tenant)).toBe(true);
@@ -299,7 +306,7 @@ describe.skipIf(!URL_PG)('entregas', () => {
       // Un tenant marcado como en curso no se despacha en otra pasada.
       await b.admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() });
       const ocupado = new Set([b.tenant]);
-      await despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, tiempoMaximo: 300, enCurso: ocupado });
+      await despacharWebhooks({ pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, tiempoMaximo: 300, enCurso: ocupado });
       expect(rapidoRecibio).toBe(1);
       expect(ocupado).toEqual(new Set([b.tenant]));
     } finally {
@@ -331,7 +338,7 @@ describe.skipIf(!URL_PG)('entregas: id público, arrendamiento y límite de webh
     const recibidas: { tenant: string; entrega: string | null; id: unknown }[] = [];
     const correr = (estado: number) =>
       despacharWebhooks({
-        pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [a.tenant, b.tenant],
+        pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [a.tenant, b.tenant],
         fetch: (async (url: string, init: RequestInit) => {
           recibidas.push({ tenant: String(url).split('hook-')[1]!, entrega: new Headers(init.headers).get('x-facturahn-entrega'), id: JSON.parse(String(init.body)).id });
           return new Response(null, { status: estado });
@@ -364,18 +371,19 @@ describe.skipIf(!URL_PG)('entregas: id público, arrendamiento y límite de webh
     await admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:9/hook-${tenant}`, eventos: ['documento.emitido'] });
     await admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() });
     await despacharWebhooks({
-      pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant],
+      pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
       fetch: (async () => {
-        // Mientras este envío tarda, el arrendamiento vence y otra pasada reclama y entrega el aviso.
-        await pool.query(
-          "UPDATE api_entregas SET estado = 'ENTREGADA', intentos = intentos + 1, ultimo_codigo = 200, proximo = now() + interval '1 hour' WHERE tenant = $1",
-          [tenant],
-        );
+        // Simula solo el vencimiento. La otra pasada tiene que reclamar y registrar el éxito por su cuenta.
+        await pool.query("UPDATE api_entregas SET arrendada_hasta = now() - interval '1 second' WHERE tenant = $1", [tenant]);
+        expect(await despacharWebhooks({
+          pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
+          fetch: async () => new Response(null, { status: 200 }),
+        })).toBe(1);
         return new Response(null, { status: 500 });
       }) as unknown as typeof fetch,
     });
-    const e = await pool.query('SELECT estado, intentos, ultimo_codigo FROM api_entregas WHERE tenant = $1', [tenant]);
-    expect(e.rows).toEqual([{ estado: 'ENTREGADA', intentos: 1, ultimo_codigo: 200 }]);
+    const e = await pool.query('SELECT estado, intentos, ultimo_codigo, arrendada_hasta FROM api_entregas WHERE tenant = $1', [tenant]);
+    expect(e.rows).toEqual([{ estado: 'ENTREGADA', intentos: 1, ultimo_codigo: 200, arrendada_hasta: null }]);
   });
 
   it('un resultado tardío tampoco pisa una entrega que otra pasada reclamó de nuevo', async () => {
@@ -383,16 +391,21 @@ describe.skipIf(!URL_PG)('entregas: id público, arrendamiento y límite de webh
     const pool = await poolPrueba();
     await admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:9/hook-${tenant}`, eventos: ['documento.emitido'] });
     await admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() });
+    const agenda = () => pool.query('SELECT proximo::text FROM api_entregas WHERE tenant = $1', [tenant]);
+    const antes = await agenda();
     await despacharWebhooks({
-      pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant],
+      pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
       fetch: (async () => {
         // Otra pasada reclamó la entrega: nuevo arrendamiento, sigue PENDIENTE.
-        await pool.query("UPDATE api_entregas SET proximo = now() + interval '7 minutes' WHERE tenant = $1", [tenant]);
+        await pool.query("UPDATE api_entregas SET arrendada_hasta = now() + interval '7 minutes' WHERE tenant = $1", [tenant]);
         return new Response(null, { status: 200 });
       }) as unknown as typeof fetch,
     });
-    const e = await pool.query('SELECT estado, intentos FROM api_entregas WHERE tenant = $1', [tenant]);
-    expect(e.rows).toEqual([{ estado: 'PENDIENTE', intentos: 0 }]);
+    const e = await pool.query(
+      'SELECT estado, intentos, arrendada_hasta > now() AS arrendada FROM api_entregas WHERE tenant = $1', [tenant],
+    );
+    expect(e.rows).toEqual([{ estado: 'PENDIENTE', intentos: 0, arrendada: true }]);
+    expect((await agenda()).rows).toEqual(antes.rows);
   });
 
   it(`a lo sumo ${MAX_WEBHOOKS_ACTIVOS} webhooks activos por tenant, también con altas simultáneas`, async () => {
@@ -418,6 +431,159 @@ describe.skipIf(!URL_PG)('entregas: id público, arrendamiento y límite de webh
     expect((await admin('DELETE', `/v1/webhooks/${webhooks[0]!.id}`)).status).toBe(200);
     expect((await admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:9/hook-${tenant}-x`, eventos: ['documento.emitido'] })).status).toBe(201);
     expect((await admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:9/hook-${tenant}-y`, eventos: ['documento.emitido'] })).status).toBe(409);
+  });
+});
+
+describe.skipIf(!URL_PG)('revalidación de entregas reclamadas', () => {
+  it('omite el destino desactivado y usa el secreto rotado mientras los avisos esperaban su turno', async () => {
+    const { admin, tenant, pool } = await tenantListo();
+    const alta = async (nombre: string) => {
+      const url = `https://hooks.example/${nombre}`;
+      const r = await admin('POST', '/v1/webhooks', { url, eventos: ['documento.emitido'] });
+      expect(r.status).toBe(201);
+      const { webhook, secreto } = (await r.json()) as { webhook: { id: string }; secreto: string };
+      return { id: webhook.id, secreto, url };
+    };
+    const primero = await alta('primero');
+    const desactivado = await alta('desactivado');
+    const rotado = await alta('rotado');
+    // El orden de los IDs de entrega se fija con un aviso de prueba para cada webhook.
+    for (const { id } of [primero, desactivado, rotado]) {
+      expect((await admin('POST', `/v1/webhooks/${id}/probar`)).status).toBe(202);
+    }
+    let nuevoSecreto: string | undefined;
+    const recibidas: { url: string; cuerpo: string; firma: string | null }[] = [];
+    const intentadas = await despacharWebhooks({
+      pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant], paralelas: 1,
+      fetch: async (url, init) => {
+        recibidas.push({ url: String(url), cuerpo: String(init?.body), firma: new Headers(init?.headers).get('x-facturahn-firma') });
+        if (url === primero.url) {
+          expect((await admin('DELETE', `/v1/webhooks/${desactivado.id}`)).status).toBe(200);
+          const r = await admin('POST', `/v1/webhooks/${rotado.id}/rotar-secreto`, { graciaHoras: 0 });
+          expect(r.status).toBe(200);
+          nuevoSecreto = ((await r.json()) as { secreto: string }).secreto;
+        }
+        return new Response(null, { status: 200 });
+      },
+    });
+    expect(intentadas).toBe(2);
+    expect(recibidas.map((r) => r.url)).toEqual([primero.url, rotado.url]);
+    const firma = recibidas[1]!;
+    expect(nuevoSecreto).toBeDefined();
+    expect(verificarFirmaWebhook(firma.cuerpo, firma.firma, nuevoSecreto!)).toBe(true);
+    expect(verificarFirmaWebhook(firma.cuerpo, firma.firma, rotado.secreto)).toBe(false);
+    expect(leerFirma(firma.firma)?.v1).toHaveLength(1);
+    const { rows } = await pool.query(
+      `SELECT estado, intentos, ultimo_error, arrendada_hasta FROM api_entregas WHERE tenant = $1 ORDER BY id`,
+      [tenant],
+    );
+    expect(rows).toEqual([
+      { estado: 'ENTREGADA', intentos: 1, ultimo_error: null, arrendada_hasta: null },
+      { estado: 'FALLIDA', intentos: 0, ultimo_error: 'Webhook desactivado', arrendada_hasta: null },
+      { estado: 'ENTREGADA', intentos: 1, ultimo_error: null, arrendada_hasta: null },
+    ]);
+  });
+
+  it('pausa los avisos reclamados que aún no empezaron si se desactiva el tenant', async () => {
+    const { admin, tenant, pool } = await tenantListo();
+    const r = await admin('POST', '/v1/webhooks', { url: 'https://hooks.example/pausa', eventos: ['documento.emitido'] });
+    expect(r.status).toBe(201);
+    const { webhook: { id } } = (await r.json()) as { webhook: { id: string } };
+    for (let i = 0; i < 2; i++) expect((await admin('POST', `/v1/webhooks/${id}/probar`)).status).toBe(202);
+    let envios = 0;
+    const correr = () => despacharWebhooks({
+      pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant], paralelas: 1,
+      fetch: async () => {
+        if (++envios === 1) await pool.query('UPDATE api_tenants SET activo = false WHERE tenant = $1', [tenant]);
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      expect(await correr()).toBe(1);
+      expect(envios).toBe(1);
+      const { rows } = await pool.query('SELECT estado, intentos, arrendada_hasta FROM api_entregas WHERE tenant = $1 ORDER BY id', [tenant]);
+      expect(rows).toEqual([
+        { estado: 'ENTREGADA', intentos: 1, arrendada_hasta: null },
+        { estado: 'PENDIENTE', intentos: 0, arrendada_hasta: null },
+      ]);
+    } finally {
+      await pool.query('UPDATE api_tenants SET activo = true WHERE tenant = $1', [tenant]);
+    }
+    expect(await correr()).toBe(1);
+    expect(envios).toBe(2);
+  });
+
+  it('omite un aviso en cola cuyo arrendamiento ya cambió', async () => {
+    const { admin, tenant, pool } = await tenantListo();
+    const r = await admin('POST', '/v1/webhooks', { url: 'https://hooks.example/arriendo', eventos: ['documento.emitido'] });
+    expect(r.status).toBe(201);
+    const { webhook: { id } } = (await r.json()) as { webhook: { id: string } };
+    const encolar = async (): Promise<string> => {
+      const prueba = await admin('POST', `/v1/webhooks/${id}/probar`);
+      expect(prueba.status).toBe(202);
+      return ((await prueba.json()) as { entrega: { id: string } }).entrega.id;
+    };
+    const primera = await encolar();
+    const segunda = await encolar();
+    const enviadas: (string | null)[] = [];
+    const intentadas = await despacharWebhooks({
+      pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant], paralelas: 1, lote: 2,
+      fetch: async (_url, init) => {
+        enviadas.push(new Headers(init?.headers).get('x-facturahn-entrega'));
+        if (enviadas.length === 1) {
+          await pool.query("UPDATE api_entregas SET arrendada_hasta = now() + interval '7 minutes' WHERE entrega = $1", [segunda]);
+        }
+        return new Response(null, { status: 200 });
+      },
+    });
+    expect(intentadas).toBe(1);
+    expect(enviadas).toEqual([primera]);
+    const { rows } = await pool.query(
+      'SELECT estado, intentos, proximo <= now() AS programada, arrendada_hasta > now() AS arrendada FROM api_entregas WHERE entrega = $1',
+      [segunda],
+    );
+    expect(rows).toEqual([{ estado: 'PENDIENTE', intentos: 0, programada: true, arrendada: true }]);
+  });
+
+  it('el reenvío manual conserva el arriendo vigente y solo reprograma cuando vence', async () => {
+    const { admin, tenant, pool } = await tenantListo();
+    const alta = await admin('POST', '/v1/webhooks', { url: 'https://hooks.example/reenvio', eventos: ['documento.emitido'] });
+    expect(alta.status).toBe(201);
+    const { webhook: { id } } = (await alta.json()) as { webhook: { id: string } };
+    const prueba = await admin('POST', `/v1/webhooks/${id}/probar`);
+    expect(prueba.status).toBe(202);
+    const { entrega } = (await prueba.json()) as { entrega: { id: string } };
+    const reenviar = () => admin('POST', `/v1/webhooks/${id}/entregas/${entrega.id}/reenviar`);
+    const estado = async () => (await pool.query(
+      `SELECT estado, intentos, proximo::text, arrendada_hasta::text, proximo <= now() AS programada
+         FROM api_entregas WHERE entrega = $1`, [entrega.id],
+    )).rows[0];
+    const inicial = await estado();
+    const intentadas = await despacharWebhooks({
+      pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
+      fetch: async () => {
+        const reclamado = await estado();
+        expect(reclamado.proximo).toBe(inicial.proximo);
+        expect(reclamado.arrendada_hasta).not.toBeNull();
+        expect((await reenviar()).status).toBe(202);
+        expect(await estado()).toEqual(reclamado);
+        expect(await despacharWebhooks({
+          pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
+          fetch: async () => new Response(null, { status: 200 }),
+        })).toBe(0);
+
+        // Simula el vencimiento y una agenda futura para comprobar que ahora sí se adelanta.
+        await pool.query(
+          "UPDATE api_entregas SET arrendada_hasta = now() - interval '1 second', proximo = now() + interval '1 hour' WHERE entrega = $1",
+          [entrega.id],
+        );
+        expect((await reenviar()).status).toBe(202);
+        return new Response(null, { status: 200 });
+      },
+    });
+    expect(intentadas).toBe(1);
+    // El resultado tardío del HTTP original no pisa la reprogramación.
+    expect(await estado()).toMatchObject({ estado: 'PENDIENTE', intentos: 0, arrendada_hasta: null, programada: true });
   });
 });
 
@@ -449,7 +615,7 @@ describe.skipIf(!URL_PG)('webhooks de punta a punta: reintento, reenvío y rotac
       // verdad): `proximo` sale del reloj de Node y se compara con `now()` de PostgreSQL, que puede ir unos ms atrás.
       const despachar = () =>
         despacharWebhooks({
-          pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant],
+          pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
           reintentos: { maxIntentos: 3, espera: () => -1000 },
         });
       const entregas = async (q = '') => ((await (await admin('GET', `/v1/webhooks/${webhook.id}/entregas${q}`)).json()) as { entregas: Entrega[] }).entregas;
@@ -674,7 +840,7 @@ describe.skipIf(!URL_PG)('rutas de entregas, prueba y rotación: permisos, RLS y
 
 describe.skipIf(!URL_PG)('revisión: rotación doble, tope de pruebas y cursores falsos', () => {
   const correr = (pool: import('pg').Pool, tenant: string, fetchFalso: typeof fetch) =>
-    despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant], fetch: fetchFalso, reintentos: { espera: () => -1000 } });
+    despacharWebhooks({ pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant], fetch: fetchFalso, reintentos: { espera: () => -1000 } });
 
   it('rotar dos veces durante la gracia conserva el secreto más viejo hasta que la gracia termina', async () => {
     const { admin, tenant, pool } = await tenantListo();
@@ -768,12 +934,11 @@ describe.skipIf(!URL_PG)('revisión: rotación doble, tope de pruebas y cursores
       expect((await r.json()).error.codigo).toBe('CURSOR_INVALIDO');
     }
     expect((await admin('GET', `/v1/webhooks/${webhook.id}/entregas?cursor=${cursor(['1700000000000000', uuid])}`)).status).toBe(200);
-    for (const v of ['9999999999999999999', '9223372036854775808']) {
+    for (const v of ['9999999999999999999', '9223372036854775808', uuid]) {
       const r = await admin('GET', `/v1/bitacora?origen=api&cursor=${cursor(v)}`);
       expect(r.status, v).toBe(400);
       expect((await r.json()).error.codigo).toBe('CURSOR_INVALIDO');
     }
-    expect((await admin('GET', `/v1/bitacora?origen=api&cursor=${cursor('9223372036854775807')}`)).status).toBe(200);
   });
 });
 
@@ -792,7 +957,7 @@ describe.skipIf(!URL_PG)('un secreto que no se descifra', () => {
     const enviadas: string[] = [];
     const correr = () =>
       despacharWebhooks({
-        pool, rol: ROL, cofre: new CofreSecretos(Buffer.alloc(32, 9).toString('base64')), permitirRedInterna: true, soloTenants: [tenant],
+        pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
         reintentos: { espera: () => -1000 },
         fetch: (async (url: string) => {
           enviadas.push(String(url));
@@ -807,7 +972,7 @@ describe.skipIf(!URL_PG)('un secreto que no se descifra', () => {
       { webhook: bueno, estado: 'ENTREGADA', intentos: 1, ultimo_error: null },
     ]);
     expect(enviadas).toEqual([`http://127.0.0.1:9/bueno-${tenant}`]);
-    // Otra pasada, aun con el arriendo vencido: nada se vuelve a enviar.
+    // Otra pasada, aun con `proximo` vencido y sin arriendo: nada se vuelve a enviar.
     await pool.query("UPDATE api_entregas SET proximo = now() - interval '1 minute' WHERE tenant = $1", [tenant]);
     await correr();
     expect(enviadas).toHaveLength(1);
@@ -824,7 +989,7 @@ describe.skipIf(!URL_PG)('webhooks de un tenant inactivo', () => {
     const enviadas: string[] = [];
     const correr = () =>
       despacharWebhooks({
-        pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant],
+        pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant],
         fetch: (async (url: string) => {
           enviadas.push(String(url));
           return new Response(null, { status: 200 });

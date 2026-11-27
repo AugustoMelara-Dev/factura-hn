@@ -11,13 +11,14 @@
  * - lo acumulado se vacía en una pasada, no de a 20 entregas cada 5 s.
  */
 import { randomUUID } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import http from 'node:http';
 import type { Socket } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
 import { crearPool } from '../../src/pool';
-import { CofreSecretos, despacharWebhooks, esperaBase, FLUCTUACION, type OpcionesDespacho } from '../../src/webhooks';
-import { cerrarPool, cliente, poolPrueba, ROL, tenantListo, URL_PG, venta } from '../ayuda';
+import { despacharWebhooks, esperaBase, FLUCTUACION, type OpcionesDespacho } from '../../src/webhooks';
+import { cerrarPool, cliente, cofrePrueba, poolPrueba, ROL, tenantListo, URL_PG, venta } from '../ayuda';
 import { LARGA } from './pg-temporal';
 
 afterAll(cerrarPool);
@@ -32,17 +33,20 @@ class Receptor {
   modo: Modo = 'ok';
   recibidos: string[] = [];
   private readonly sockets = new Set<Socket>();
+  private readonly eventos = new EventEmitter();
   private readonly srv = http.createServer((req, res) => {
-    let cuerpo = '';
-    req.on('data', (d) => (cuerpo += d));
     req.on('end', () => {
-      if (this.modo === 'cuelga') return; // acepta y nunca responde
+      if (this.modo === 'cuelga') {
+        this.eventos.emit('entrega-colgada');
+        return; // leyó la petición completa y nunca responde
+      }
       this.recibidos.push(String(req.headers['x-facturahn-entrega']));
       if (this.modo === 'error500') {
         res.statusCode = 500;
         res.end('falla');
       } else res.end('ok');
     });
+    req.resume();
   });
   puerto = 0;
   constructor() {
@@ -55,6 +59,9 @@ class Receptor {
   async abrir(): Promise<void> {
     await new Promise<void>((r) => this.srv.listen(this.puerto, '127.0.0.1', r));
     this.puerto = (this.srv.address() as { port: number }).port;
+  }
+  async esperarEntregaColgada(signal: AbortSignal): Promise<void> {
+    await once(this.eventos, 'entrega-colgada', { signal });
   }
   async cerrar(): Promise<void> {
     for (const s of this.sockets) s.destroy();
@@ -100,7 +107,7 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
         { modo: 'error500', error: 'HTTP 500' },
       ];
       const rondas = LARGA ? [...fases, ...fases, ...fases] : fases;
-      const opciones: OpcionesDespacho = { pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant], tiempoMaximo: 400 };
+      const opciones: OpcionesDespacho = { pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant], tiempoMaximo: 400 };
       for (const [i, fase] of rondas.entries()) {
         receptor.modo = fase.modo;
         if (fase.modo === 'caido') await receptor.cerrar();
@@ -140,15 +147,19 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
   }, LARGA ? 120_000 : 60_000);
 
   it('un receptor colgado no frena la emisión ni retiene conexiones de la base', async () => {
+    // Emite 110 facturas y mantiene entregas colgadas mientras mide: con el runner compartido, 30 s no alcanzan.
+
     const receptor = new Receptor();
-    await receptor.abrir();
     receptor.modo = 'cuelga';
     // Un pool chico, como el de un despliegue modesto: si el despacho retuviera conexiones, la emisión esperaría.
     const MAX_POOL = 4;
     const pool = crearPool(URL_PG!, MAX_POOL, () => undefined);
-    const base = await tenantListo(SIN_LIMITE);
+    const pasadas: Promise<number>[] = [];
+    let intervalo: ReturnType<typeof setInterval> | undefined;
     try {
-      const app = crearApp({ pool, modo: 'local', rol: ROL, registrar: () => undefined, ...SIN_LIMITE });
+      await receptor.abrir();
+      const base = await tenantListo(SIN_LIMITE);
+      const app = crearApp({ pool, modo: 'local', rol: ROL, cofre: cofrePrueba, registrar: () => undefined, ...SIN_LIMITE });
       const admin = cliente(app, base.llaveAdmin);
       const medir = async (k: number) => {
         const tiempos: number[] = [];
@@ -165,17 +176,34 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
       await medir(10); // calentamiento
       const sinWebhook = await medir(40);
 
-      await admin('POST', '/v1/webhooks', { url: receptor.url, eventos: ['documento.emitido'] });
-      // Acumula entregas vencidas y despacha como el servidor (cada 100 ms, sin esperar la pasada anterior), con
-      // el tiempo máximo de producción (10 s): las entregas quedan colgadas mientras se mide.
+      const alta = await admin('POST', '/v1/webhooks', { url: receptor.url, eventos: ['documento.emitido'] });
+      expect(alta.status).toBe(201);
       await medir(20);
       const enCurso = new Set<string>();
-      const pasadas: Promise<number>[] = [];
-      const intervalo = setInterval(() => {
-        pasadas.push(despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [base.tenant], enCurso }));
-      }, 100);
-      await new Promise((r) => setTimeout(r, 300));
-      expect(enCurso.has(base.tenant)).toBe(true); // hay entregas colgadas en curso
+      const opciones: OpcionesDespacho = { pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [base.tenant], enCurso };
+      const despachar = () => {
+        const pasada = despacharWebhooks(opciones);
+        // Observa el rechazo desde el inicio; se comprueba el resultado después de cerrar el receptor.
+        void pasada.catch(() => undefined);
+        pasadas.push(pasada);
+        return pasada;
+      };
+      const esperaEntrega = new AbortController();
+      const plazo = setTimeout(() => esperaEntrega.abort(new Error('El receptor colgado no recibió un webhook en 30 s.')), 30_000);
+      try {
+        const recibida = receptor.esperarEntregaColgada(esperaEntrega.signal);
+        const primera = despachar();
+        await Promise.race([
+          recibida,
+          primera.then(() => { throw new Error('La primera pasada terminó sin que el receptor colgado recibiera un webhook.'); }),
+        ]);
+      } finally {
+        clearTimeout(plazo);
+        esperaEntrega.abort();
+      }
+      expect(enCurso.has(base.tenant)).toBe(true);
+      // Como el servidor, inicia pasadas periódicas sin esperar la anterior, con el tope HTTP de producción.
+      intervalo = setInterval(despachar, 100);
       const conColgado = await medir(40);
       // Mientras tanto, el despacho no retiene conexiones: el HTTP corre fuera de la transacción. Cada pasada solo
       // toma una un instante (la consulta de tenants con pendientes y el reclamo del lote). Dos pasadas pueden
@@ -187,7 +215,6 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
         await new Promise((r) => setTimeout(r, 15));
       }
       expect(maxPrestadas).toBeLessThan(MAX_POOL);
-      clearInterval(intervalo);
       console.info(
         `[resiliencia] emisión sin webhook: mediana ${mediana(sinWebhook).toFixed(1)} ms, p95 ${p95(sinWebhook).toFixed(1)} ms; ` +
           `con receptor colgado: mediana ${mediana(conColgado).toFixed(1)} ms, p95 ${p95(conColgado).toFixed(1)} ms; ` +
@@ -196,13 +223,14 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
       // La mediana (no el p95 de 40 muestras, que en un runner de 4 vCPU depende de una o dos): si el despacho
       // retuviera conexiones, cada emisión esperaría una y la mediana se iría a segundos.
       expect(mediana(conColgado)).toBeLessThan(mediana(sinWebhook) * 2 + 25);
-      await receptor.cerrar(); // suelta las entregas colgadas
-      await Promise.all(pasadas);
     } finally {
-      await receptor.cerrar().catch(() => undefined);
+      clearInterval(intervalo);
+      await receptor.cerrar().catch(() => undefined); // suelta las entregas colgadas
+      await Promise.allSettled(pasadas);
       await pool.end();
     }
-  });
+    await Promise.all(pasadas);
+  }, LARGA ? 300_000 : 120_000);
 
   it('lo acumulado durante el corte se vacía en una pasada, no de a 20 entregas cada 5 s', async () => {
     const receptor = new Receptor();
@@ -213,7 +241,7 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
       const n = LARGA ? 500 : 70;
       for (let i = 0; i < n; i++) await admin('POST', '/v1/documentos', venta(), { 'idempotency-key': randomUUID() });
       const t = Date.now();
-      const intentadas = await despacharWebhooks({ pool, rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna: true, soloTenants: [tenant] });
+      const intentadas = await despacharWebhooks({ pool, rol: ROL, cofre: cofrePrueba, permitirRedInterna: true, soloTenants: [tenant] });
       expect(intentadas).toBe(n);
       expect(new Set(receptor.recibidos).size).toBe(n);
       expect((await entregas(tenant)).every((f) => f.estado === 'ENTREGADA')).toBe(true);
@@ -221,5 +249,5 @@ describe.skipIf(!URL_PG)('webhooks con el receptor caído', () => {
     } finally {
       await receptor.cerrar();
     }
-  });
+  }, LARGA ? 180_000 : 90_000);
 });
