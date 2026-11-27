@@ -13,7 +13,7 @@ import { ejecutarConsola } from '../src/consola';
 import { migrarApi, VERSION_ESQUEMA_API } from '../src/esquema';
 import { coincide, generarLlave, hashLlave, leerLlave, prefijoDe } from '../src/llaves';
 import { crearLlaveOperador, crearTenant, iniciarLocal, crearLlaveDemo, modoDeTenant, TENANT_DEMO } from '../src/operador';
-import { caiAleatorio, cerrarPool, cliente, crearCaja, EMISOR, FECHA_LIMITE, fijarModo, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta, type Cliente } from './ayuda';
+import { caiAleatorio, cerrarPool, cliente, cofrePrueba, crearCaja, EMISOR, FECHA_LIMITE, fijarModo, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta, type Cliente } from './ayuda';
 
 const conBase = describe.skipIf(!URL_PG);
 afterAll(cerrarPool);
@@ -98,7 +98,7 @@ conBase('modo del tenant', () => {
     const { llaveAdmin, modo } = await crearTenant(pool, { tenant, nombre: tenant, modo: 'prueba' });
     expect(modo).toBe('prueba');
     expect(llaveAdmin).toMatch(/^fhn_test_/);
-    const app = crearApp({ pool, modo: 'alojado', rol: ROL, registrar: () => undefined, ...sinLimite });
+    const app = crearApp({ pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined, ...sinLimite });
     const admin = cliente(app, llaveAdmin);
     const s = await admin('GET', '/v1/sesion');
     expect(s.headers.get('facturahn-modo')).toBe('prueba');
@@ -137,7 +137,7 @@ conBase('modo del tenant', () => {
     const viejaPrueba = llaveSinMarca();
     await insertarLlave(pool, prod.tenant, viejaProd);
     await insertarLlave(pool, prueba.tenant, viejaPrueba);
-    const app = crearApp({ pool, modo: 'alojado', rol: ROL, registrar: () => undefined, ...sinLimite });
+    const app = crearApp({ pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined, ...sinLimite });
     const sesion = async (llave: string) => {
       const r = await cliente(app, llave)('GET', '/v1/sesion');
       return { estado: r.status, modo: r.headers.get('facturahn-modo'), cuerpo: await json(r) };
@@ -165,7 +165,7 @@ conBase('modo del tenant', () => {
   it('una llave cuya marca no coincide con el modo se cobra como un secreto equivocado: 401 y luego 429', async () => {
     const pool = await poolPrueba();
     const t = await crearTenant(pool, { tenant: nombreTenant('cobro'), nombre: 'c' });
-    const app = crearApp({ pool, modo: 'alojado', rol: ROL, registrar: () => undefined, limiteIntentos: { porSegundo: 0.01, rafaga: 2 } });
+    const app = crearApp({ pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined, limiteIntentos: { porSegundo: 0.01, rafaga: 2 } });
     expect((await cliente(app, t.llaveAdmin)('GET', '/v1/sesion')).status).toBe(200);
     await fijarModo(pool, t.tenant, 'prueba');
     try {
@@ -302,8 +302,11 @@ conBase('libro de ventas con llave de caja', () => {
     });
     expect(nc.status).toBe(201);
     docs.push((await json(nc)).documento);
-    // Una NC de la caja 1 sobre una factura de la caja 2: va en el libro de la caja 1 (su punto) y no en el de la 2.
-    const cruzada = await emitir(caja1, {
+    // Una NC de la caja 1 sobre una factura de la caja 2: la emite una admin en el punto 001 y va en el libro
+    // de la caja 1 (su punto), no en el de la 2. Una caja no puede hacer esta nota entre puntos (M-1, 0.5.0).
+    const cruzada = await emitir(admin, {
+      establecimiento: '000',
+      puntoEmision: '001',
       documento: {
         tipoDocumento: '06', motivo: 'Devolución', cliente: cliente9,
         referencia: { cai: docs[1]!.cai, numero: docs[1]!.numero, fecha: docs[1]!.fechaEmision },

@@ -9,7 +9,7 @@ import { HTTPException } from 'hono/http-exception';
 import { afterAll, describe, expect, it } from 'vitest';
 import { fechaHonduras } from 'factura-hn';
 import { crearApp, segundosHastaElMesSiguiente, VERSION_API } from '../src/app';
-import { cerrarPool, cliente, crearCaja, ROL, tenantListo, URL_PG, venta } from './ayuda';
+import { cerrarPool, cliente, cofrePrueba, crearCaja, ROL, tenantListo, URL_PG, venta } from './ayuda';
 import { validarRespuesta } from './openapi-validador';
 
 const conBase = describe.skipIf(!URL_PG);
@@ -19,7 +19,7 @@ type Operacion = { operationId?: string; requestBody?: unknown; responses: Recor
 const METODOS = ['get', 'put', 'post', 'delete', 'patch'] as const;
 
 async function especificacion() {
-  const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+  const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: cofrePrueba });
   const doc = (await (await app.request('/openapi.json')).json()) as { paths: Record<string, Partial<Record<(typeof METODOS)[number], Operacion>>> };
   return Object.entries(doc.paths).flatMap(([ruta, item]) =>
     METODOS.flatMap((m) => (item[m] ? [{ ruta, metodo: m, nombre: `${m.toUpperCase()} ${ruta}`, op: item[m]! }] : [])),
@@ -117,7 +117,7 @@ describe('OpenAPI: estados de error', () => {
 });
 
 describe('Solicitud-Id y FacturaHN-Version (sin base)', () => {
-  const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+  const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: cofrePrueba });
 
   it('en todas las respuestas, también en /docs, /openapi.json y una ruta inexistente', async () => {
     for (const ruta of ['/docs', '/openapi.json', '/no-existe']) {
@@ -176,7 +176,7 @@ describe('Solicitud-Id y FacturaHN-Version (sin base)', () => {
 
 describe('JSON con charset=utf-8 (sin base)', () => {
   it('toda respuesta JSON declara charset=utf-8: /openapi.json, un 404, un 401, un 500 y el validador lo exige', async () => {
-    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: cofrePrueba });
     for (const ruta of ['/openapi.json', '/no-existe', '/v1/sesion']) {
       const r = await app.request(ruta);
       expect(r.headers.get('content-type'), ruta).toBe('application/json; charset=utf-8');
@@ -199,7 +199,7 @@ describe('JSON con charset=utf-8 (sin base)', () => {
 
 describe('JSON_INVALIDO', () => {
   it('solo convierte el 400 de JSON mal formado; otro HTTPException(400) sigue con su respuesta', async () => {
-    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: cofrePrueba });
     app.get('/prueba-otro-400', () => {
       throw new HTTPException(400, { message: 'otro problema' });
     });

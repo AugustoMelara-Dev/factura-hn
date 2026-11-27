@@ -6,13 +6,21 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { crearApp } from '../src/app';
 import { generarLlave } from '../src/llaves';
 import { crearLlaveOperador } from '../src/operador';
-import { cerrarPool, cliente, crearCaja, FECHA_LIMITE, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
+import { caiAleatorio, cerrarPool, cliente, crearCaja, FECHA_LIMITE, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
 
 const conBase = describe.skipIf(!URL_PG);
 afterAll(cerrarPool);
 
 const json = async (r: Response) => (await r.json()) as Record<string, any>;
 const emitir = (c: ReturnType<typeof cliente>, cuerpo: unknown, clave = randomUUID()) => c('POST', '/v1/documentos', cuerpo, { 'idempotency-key': clave });
+
+async function autorizarOtroEstablecimiento(admin: ReturnType<typeof cliente>) {
+  const alta = await admin('POST', '/v1/autorizaciones', {
+    cai: caiAleatorio(), tipoDocumento: '01', establecimiento: '001', puntoEmision: '001',
+    rangoInicial: 1, rangoFinal: 100, fechaLimiteEmision: FECHA_LIMITE,
+  });
+  expect(alta.status).toBe(201);
+}
 
 conBase('autenticación y roles', () => {
   it('sin llave, con formato inválido, con secreto equivocado o revocada: 401', async () => {
@@ -98,6 +106,8 @@ conBase('flujo completo', () => {
     expect(new TextDecoder().decode((await pdf.arrayBuffer()).slice(0, 5))).toBe('%PDF-');
     const html = await admin('GET', `/v1/documentos/${doc.numero}.html`);
     expect(html.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(html.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(html.headers.get('x-frame-options')).toBe('DENY');
     expect(await html.text()).toContain(doc.cai);
     const txt = await (await admin('GET', `/v1/documentos/${doc.numero}.txt?ancho=60`)).text();
     expect(txt).toContain(doc.numero);
@@ -242,16 +252,83 @@ conBase('idempotencia', () => {
     expect((await json(await emitir(admin, venta()))).documento.correlativo).toBe(2);
   });
 
-  it('reintentos concurrentes con la misma clave: un solo documento', async () => {
-    const { admin, tenant, pool } = await tenantListo();
+  it('reintentos concurrentes al agotar el rango: todos reciben el único documento', async () => {
+    const { admin, tenant, pool } = await tenantListo({}, { rangoFinal: 1 });
     const clave = randomUUID();
     const rs = await Promise.all(Array.from({ length: 12 }, () => emitir(admin, venta(), clave)));
     expect(rs.map((r) => r.status)).toEqual(Array(12).fill(201));
     const numeros = new Set(await Promise.all(rs.map(async (r) => (await json(r)).documento.numero)));
     expect([...numeros]).toEqual(['000-001-01-00000001']);
-    const n = await pool.query('SELECT count(*)::int AS n FROM fhn_documentos WHERE tenant = $1', [tenant]);
-    expect(n.rows[0].n).toBe(1);
-    expect((await json(await emitir(admin, venta()))).documento.correlativo).toBe(2);
+    const n = await pool.query(
+      `SELECT (SELECT count(*)::int FROM fhn_documentos WHERE tenant = $1) AS documentos,
+              (SELECT count(*)::int FROM api_idempotencia WHERE tenant = $1) AS claves,
+              (SELECT sum(documentos)::int FROM api_uso WHERE tenant = $1) AS uso,
+              (SELECT count(*)::int FROM api_bitacora WHERE tenant = $1 AND accion = 'documento.emitido') AS eventos`,
+      [tenant],
+    );
+    expect(n.rows[0]).toEqual({ documentos: 1, claves: 1, uso: 1, eventos: 1 });
+    expect(rs.filter((r) => r.headers.get('idempotency-replayed') === 'true')).toHaveLength(11);
+  });
+});
+
+conBase('idempotencia por punto', () => {
+  it.each([false, true])('la respuesta global solo se hereda en su punto (compactada=%s)', async (compactada) => {
+    const t = await tenantListo({}, { cajas: ['001', '002'] });
+    const caja1 = cliente(t.app, await crearCaja(t.admin, '001'));
+    const caja2 = cliente(t.app, await crearCaja(t.admin, '002'));
+    const clave = randomUUID();
+    const inicial = await emitir(t.admin, venta(), clave);
+    expect(inicial.status).toBe(201);
+    const numero = (await json(inicial)).documento.numero;
+    if (compactada) {
+      await t.pool.query(
+        "UPDATE api_idempotencia SET respuesta = jsonb_build_object('numero', $3::text) WHERE tenant = $1 AND clave = $2",
+        [t.tenant, clave, numero],
+      );
+    }
+    const reintento = await emitir(caja1, venta(), clave);
+    expect(reintento.status).toBe(201);
+    expect(reintento.headers.get('idempotency-replayed')).toBe('true');
+    expect((await json(reintento)).documento.numero).toBe(numero);
+    const otroPunto = await emitir(caja2, venta('2.00', { puntoEmision: '002' }), clave);
+    expect(otroPunto.status).toBe(201);
+    expect(otroPunto.headers.get('idempotency-replayed')).toBeNull();
+    expect((await json(otroPunto)).documento.numero).toBe('000-002-01-00000001');
+
+    // El mismo punto «001» de otro establecimiento también tiene su propio ámbito.
+    await autorizarOtroEstablecimiento(t.admin);
+    const alta = await t.admin('POST', '/v1/llaves', { nombre: 'Sucursal', rol: 'caja', establecimiento: '001', puntoEmision: '001' });
+    expect(alta.status).toBe(201);
+    const sucursal = cliente(t.app, (await json(alta)).secreto);
+    const pedido = venta('3.00', { establecimiento: '001' });
+    for (const esperado of [null, 'true']) {
+      const r = await emitir(sucursal, pedido, clave);
+      expect(r.status).toBe(201);
+      expect(r.headers.get('idempotency-replayed')).toBe(esperado);
+      expect((await json(r)).documento.numero).toBe('001-001-01-00000001');
+    }
+  });
+
+  it('dos cajas usan la misma clave sin pisarse; el admin tiene su propio ámbito', async () => {
+    const t = await tenantListo({}, { cajas: ['001', '002'] });
+    const caja1 = cliente(t.app, await crearCaja(t.admin, '001'));
+    const caja2 = cliente(t.app, await crearCaja(t.admin, '002'));
+    const clave = randomUUID();
+    const a = await emitir(caja1, venta('1.00', { puntoEmision: '001' }), clave);
+    const b = await emitir(caja2, venta('2.00', { puntoEmision: '002' }), clave);
+    expect([a.status, b.status]).toEqual([201, 201]);
+    const da = (await json(a)).documento;
+    const db = (await json(b)).documento;
+    expect([da.numero.startsWith('000-001-01-'), db.numero.startsWith('000-002-01-')]).toEqual([true, true]);
+    const a2 = await emitir(caja1, venta('1.00', { puntoEmision: '001' }), clave);
+    const b2 = await emitir(caja2, venta('2.00', { puntoEmision: '002' }), clave);
+    expect(a2.headers.get('idempotency-replayed')).toBe('true');
+    expect(b2.headers.get('idempotency-replayed')).toBe('true');
+    expect((await json(a2)).documento.numero).toBe(da.numero);
+    expect((await json(b2)).documento.numero).toBe(db.numero);
+    const admin = await emitir(t.admin, venta('3.00', { puntoEmision: '001' }), clave);
+    expect(admin.status).toBe(201);
+    expect(admin.headers.get('idempotency-replayed')).toBeNull();
   });
 });
 
@@ -278,6 +355,35 @@ conBase('emisión concurrente desde varias cajas', () => {
 });
 
 conBase('límites', () => {
+  it('50 ventas concurrentes en dos establecimientos comparten una sola cuota de 10 documentos', async () => {
+    const { admin, tenant, pool } = await tenantListo({
+      limiteSolicitudes: { porSegundo: 1000, rafaga: 1000 },
+    }, { limiteMensual: 10 });
+    await autorizarOtroEstablecimiento(admin);
+    const ventas = Array.from({ length: 50 }, (_, i) => ({
+      clave: randomUUID(),
+      pedido: venta(`${i + 1}.00`, { establecimiento: i % 2 === 0 ? '000' : '001' }),
+    }));
+    const respuestas = await Promise.all(ventas.map(({ pedido, clave }) => emitir(admin, pedido, clave)));
+    const emitidas = respuestas.filter((r) => r.status === 201);
+    const rechazadas = respuestas.filter((r) => r.status === 429);
+    expect(emitidas).toHaveLength(10);
+    expect(rechazadas).toHaveLength(40);
+    for (const r of rechazadas) expect((await json(r)).error.codigo).toBe('LIMITE_MENSUAL');
+    const numeros = await Promise.all(emitidas.map(async (r) => (await json(r)).documento.numero as string));
+    expect(new Set(numeros).size).toBe(10);
+
+    const { rows } = await pool.query(
+      `SELECT (SELECT array_agg(numero ORDER BY numero) FROM fhn_documentos WHERE tenant = $1) AS numeros,
+              (SELECT sum(ultimo)::int FROM fhn_series WHERE tenant = $1) AS correlativos,
+              (SELECT sum(documentos)::int FROM api_uso WHERE tenant = $1) AS uso,
+              (SELECT count(*)::int FROM api_idempotencia WHERE tenant = $1) AS claves,
+              (SELECT count(*)::int FROM api_bitacora WHERE tenant = $1 AND accion = 'documento.emitido') AS eventos`,
+      [tenant],
+    );
+    expect(rows).toEqual([{ numeros: numeros.sort(), correlativos: 10, uso: 10, claves: 10, eventos: 10 }]);
+  });
+
   it('límite mensual de documentos: 429 y el número no se consume', async () => {
     const { admin, tenant, pool } = await tenantListo({}, { limiteMensual: 2 });
     expect((await emitir(admin, venta())).status).toBe(201);
@@ -297,6 +403,72 @@ conBase('límites', () => {
     expect(rs.map((r) => r.status).sort()).toEqual([200, 200, 429]);
     const r429 = rs.find((r) => r.status === 429)!;
     expect(Number(r429.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  });
+
+  it('límite por tenant: una cubeta suma las solicitudes de varias llaves', async () => {
+    const t = await tenantListo();
+    const caja = await crearCaja(t.admin, '001');
+    const app = crearApp({
+      pool: t.pool,
+      modo: 'local',
+      rol: ROL,
+      limiteSolicitudes: { porSegundo: 1000, rafaga: 1000 },
+      limiteTenantSolicitudes: { porSegundo: 0.01, rafaga: 2 },
+    });
+    const admin = cliente(app, t.llaveAdmin);
+    const cajero = cliente(app, caja);
+    const r1 = await admin('GET', '/v1/sesion');
+    const r2 = await cajero('GET', '/v1/sesion');
+    const r3 = await admin('GET', '/v1/sesion');
+    expect([r1.status, r2.status, r3.status]).toEqual([200, 200, 429]);
+    expect((await json(r3)).error.codigo).toBe('DEMASIADAS_SOLICITUDES');
+    expect(Number(r3.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  });
+
+  it('tope de llaves activas y de webhooks totales por tenant', async () => {
+    const t = await tenantListo({ maxLlavesActivas: 2, maxWebhooksTotales: 2 });
+    await crearCaja(t.admin, '001'); // admin + esta caja = 2
+    const llave = await t.admin('POST', '/v1/llaves', { nombre: 'otra', rol: 'caja', establecimiento: '000', puntoEmision: '002' });
+    expect(llave.status).toBe(409);
+    expect((await json(llave)).error.codigo).toBe('LIMITE_LLAVES');
+
+    for (let i = 0; i < 2; i++) {
+      const w = await t.admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:9/hook-${i}`, eventos: ['documento.emitido'] });
+      expect(w.status).toBe(201);
+    }
+    const tercero = await t.admin('POST', '/v1/webhooks', { url: 'http://127.0.0.1:9/hook-3', eventos: ['documento.emitido'] });
+    expect(tercero.status).toBe(409);
+    expect((await json(tercero)).error.codigo).toBe('LIMITE_WEBHOOKS');
+  });
+
+  it('llaves, webhooks y autorizaciones se paginan con limite y cursor', async () => {
+    const t = await tenantListo();
+    for (let i = 0; i < 3; i++) await crearCaja(t.admin, '001');
+    for (let i = 0; i < 3; i++) {
+      const w = await t.admin('POST', '/v1/webhooks', { url: `http://127.0.0.1:9/pag-${i}`, eventos: ['documento.emitido'] });
+      expect(w.status).toBe(201);
+    }
+    const aut07 = await t.admin('POST', '/v1/autorizaciones', {
+      cai: caiAleatorio(), tipoDocumento: '07', establecimiento: '000', puntoEmision: '001', rangoInicial: 1, rangoFinal: 10, fechaLimiteEmision: FECHA_LIMITE,
+    });
+    expect(aut07.status).toBe(201);
+
+    const recorrer = async (ruta: string, clave: string) => {
+      const vistos: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const r = await t.admin('GET', `${ruta}?limite=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+        expect(r.status).toBe(200);
+        const p = await json(r);
+        vistos.push(...p[clave].map((x: { id?: string; prefijo?: string; cai?: string }) => x.id ?? x.prefijo ?? x.cai));
+        cursor = p.siguiente;
+      } while (cursor);
+      expect(new Set(vistos).size).toBe(vistos.length);
+      return vistos;
+    };
+    expect(await recorrer('/v1/llaves', 'llaves')).toHaveLength(4); // admin + 3 cajas
+    expect(await recorrer('/v1/webhooks', 'webhooks')).toHaveLength(3);
+    expect(await recorrer('/v1/autorizaciones', 'autorizaciones')).toHaveLength(3); // 01, 06 y 07
   });
 
   it('cuerpo de más de 512 KB: 413', async () => {
@@ -458,8 +630,11 @@ conBase('correcciones de la revisión de seguridad', () => {
     // GET /v1/sesion dice lo mismo, sin mostrar puntos de otras cajas.
     const { sesion } = await json(await cliente(app, llave)('GET', '/v1/sesion'));
     expect(sesion).toMatchObject({ puedeEmitir: false, puntos: [], pendientes: [{ codigo: 'CAJA_SIN_PUNTO' }] });
-    // Sigue autenticando para leer: el disparador no toca el UPDATE de ultimo_uso.
-    expect((await cliente(app, llave)('GET', '/v1/autorizaciones')).status).toBe(200);
+    // Sigue autenticando para leer, pero una caja sin punto no puede saber cuáles autorizaciones son suyas:
+    // las lecturas fallan cerradas (cambio intencional de la 0.5.0, M-2).
+    const lectura = await cliente(app, llave)('GET', '/v1/autorizaciones');
+    expect(lectura.status).toBe(403);
+    expect((await json(lectura)).error.codigo).toBe('CAJA_SIN_PUNTO');
   });
 
   it('períodos de más de 366 días o invertidos y direcciones vacías se rechazan', async () => {
@@ -543,7 +718,11 @@ conBase('respuestas uniformes y paginación', () => {
     expect([...p1.eventos, ...p2.eventos]).toEqual(todos.slice(0, 4));
     const api = await json(await admin('GET', '/v1/bitacora?origen=api&limite=1'));
     expect(api.eventos[0]).toMatchObject({ accion: 'documento.emitido' });
+    expect(api.eventos[0].id).toMatch(/^[0-9a-f-]{36}$/);
     expect(api.hayMas).toBe(true);
+    const otraEmpresa = await tenantListo();
+    expect((await otraEmpresa.admin('GET', `/v1/bitacora?origen=api&cursor=${api.siguiente}`)).status).toBe(400);
+    expect((await admin('GET', `/v1/bitacora?cursor=${api.siguiente}`)).status).toBe(400);
   });
 
   it('cada recurso va envuelto con su nombre; las listas cortas dicen hayMas: false', async () => {

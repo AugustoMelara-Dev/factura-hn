@@ -3,9 +3,13 @@ import pg from 'pg';
 import { crearApp, type ConfigApi } from '../src/app';
 import { migrarApi } from '../src/esquema';
 import { crearTenant } from '../src/operador';
+import { CofreSecretos } from '../src/webhooks';
 
 export const URL_PG = process.env.FHN_PG_URL;
 export const ROL = 'fhn_app';
+/** Clave de cifrado de las pruebas; nunca se usa en un despliegue real. */
+export const CLAVE_CIFRADO_PRUEBA = Buffer.alloc(32, 7).toString('base64');
+export const cofrePrueba = new CofreSecretos(CLAVE_CIFRADO_PRUEBA);
 
 export const EMISOR = {
   rtn: '99990000000001',
@@ -70,7 +74,7 @@ export async function tenantListo(
   const p = await poolPrueba();
   const tenant = nombreTenant();
   const { llaveAdmin } = await crearTenant(p, { tenant, nombre: tenant, limiteMensual: o.limiteMensual ?? null });
-  const app = crearApp({ pool: p, modo: 'local', rol: ROL, registrar: () => undefined, ...config });
+  const app = crearApp({ pool: p, modo: 'local', rol: ROL, registrar: () => undefined, cofre: cofrePrueba, ...config });
   const admin = cliente(app, llaveAdmin);
   const r = await admin('POST', '/v1/emisores', EMISOR);
   if (r.status !== 201) throw new Error(`emisor: ${r.status} ${await r.text()}`);

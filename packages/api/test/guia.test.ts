@@ -6,7 +6,7 @@ import { z } from '@hono/zod-openapi';
 import { afterAll, describe, expect, it } from 'vitest';
 import { crearApp } from '../src/app';
 import { conSolucion, documentacionDe, soluciones } from '../src/errores';
-import { cerrarPool, cliente, crearCaja, EMISOR, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
+import { cerrarPool, cliente, cofrePrueba, crearCaja, EMISOR, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
 import { crearTenant } from '../src/operador';
 
 const conBase = describe.skipIf(!URL_PG);
@@ -60,7 +60,7 @@ conBase('errores con solución', () => {
   it('el 401 de un despliegue alojado no revela comandos ni tenants', async () => {
     const p = await poolPrueba();
     const opciones = { pool: p, rol: ROL, registrar: () => undefined, consola: 'docker compose exec api factura-hn-api', hayDemo: true };
-    const alojado = await json(await cliente(crearApp({ ...opciones, modo: 'alojado' }), null)('GET', '/v1/sesion'));
+    const alojado = await json(await cliente(crearApp({ ...opciones, modo: 'alojado', cofre: cofrePrueba }), null)('GET', '/v1/sesion'));
     expect(alojado.error.codigo).toBe('NO_AUTENTICADO');
     expect(alojado.error.solucion).toContain('pide una al operador de la API');
     expect(JSON.stringify(alojado)).not.toMatch(/docker|demo llave|llave crear/);

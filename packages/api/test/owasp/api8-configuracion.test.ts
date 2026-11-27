@@ -13,12 +13,12 @@ import type pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
 import { arrancar } from '../../src/servidor';
-import { cerrarPool, cliente, ROL, tenantListo, venta } from '../ayuda';
+import { cerrarPool, cliente, cofrePrueba, ROL, tenantListo, venta } from '../ayuda';
 import { conBase, emitir, json, nombresCabeceras, PERIODO } from './comun';
 
 afterAll(cerrarPool);
 
-const COMUNES = { 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
+const COMUNES = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 
 /** Un pool que falla con un mensaje lleno de secretos, como un error real del controlador de Postgres. */
 const poolRoto = {
@@ -31,7 +31,7 @@ const poolRoto = {
 describe('API8 · configuración (sin base)', () => {
   it('un error interno responde 500 genérico, con id de solicitud y sin el mensaje, la pila ni la conexión', async () => {
     const registros: unknown[] = [];
-    const app = crearApp({ pool: poolRoto, modo: 'alojado', rol: ROL, registrar: (m, e) => registros.push(m, e) });
+    const app = crearApp({ pool: poolRoto, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: (m, e) => registros.push(m, e) });
     const r = await app.request('/salud');
     expect(r.status).toBe(500);
     const texto = await r.text();
@@ -82,7 +82,9 @@ conBase('API8 · configuración', () => {
       for (const k of ['x-powered-by', 'server', 'access-control-allow-origin', 'access-control-allow-credentials']) expect(r.headers.get(k), `${nombre} ${k}`).toBeNull();
       await r.arrayBuffer();
     }
-    expect(respuestas.find(([x]) => x === 'html')![1].headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+    const html = respuestas.find(([x]) => x === 'html')![1];
+    expect(html.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+    expect(html.headers.get('x-frame-options')).toBe('DENY');
     const docs = respuestas.find(([x]) => x === '/docs')![1];
     expect(docs.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(docs.headers.get('x-frame-options')).toBe('DENY');

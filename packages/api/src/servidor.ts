@@ -5,7 +5,7 @@
  * - FHN_MIGRAR_URL: conexión del dueño de las tablas, solo para migrar y preparar el modo local al arrancar.
  *   Sin ella, la API usa DATABASE_URL también para eso y corre como dueño de las tablas (se avisa en el log).
  * - FHN_MIGRAR_AL_ARRANCAR: `1` (por defecto) migra al arrancar; `0` no (la migración corre aparte con «migrar»). Con `0` y
- *   sin FHN_MIGRAR_URL, el proceso no tiene credenciales de dueño (no sirve en modo local).
+ *   sin FHN_MIGRAR_URL, el proceso no tiene credenciales de dueño. En modo local, prepara la base antes con «migrar --preparar-local».
  * - FHN_MODO: `local` (por defecto, con aviso en el log), `alojado` o `demo` (la demostración pública: solo entornos
  *   de prueba que crea cualquiera y que se borran a las 24 h; variables FHN_DEMO_*, ver docs/demo.md)
  * - FHN_IP_CLIENTE_CABECERA: cabecera con la dirección del cliente que pone el proxy de confianza (p. ej.
@@ -26,8 +26,8 @@ import { serve } from '@hono/node-server';
 import type pg from 'pg';
 import { crearApp } from './app';
 import { leerConfigDemo } from './demo';
-import { leerCabeceraIpCliente, leerProxiesDeConfianza } from './errores';
-import { exigirEsquemaApi, mantenimientoApi, migrarApi, RETENCION_POR_DEFECTO, ROL_POR_DEFECTO } from './esquema';
+import { leerCabeceraIpCliente, leerProxiesDeConfianza, leerRedesDeConfianza } from './errores';
+import { exigirEsquemaApi, exigirSecretosWebhookCifrados, mantenimientoApi, migrarApi, RETENCION_POR_DEFECTO, ROL_POR_DEFECTO } from './esquema';
 import {
   bloqueLlavesDemo,
   comandoLlaveAdminLocal,
@@ -36,12 +36,16 @@ import {
   datosRealesEnBase,
   errorDatosRealesEnDemo,
   errorTenantsAjenos,
+  exigirLocalPreparado,
   purgarEntornosDemo,
+  recifrarSecretosWebhook,
   iniciarLocal,
   tenantsAjenosAlModoLocal,
 } from './operador';
 import { crearPool, esperarBase, usuarioDeUrl, usuarioDeUrlSiHay } from './pool';
 import { CofreSecretos, despacharWebhooks } from './webhooks';
+
+export { recifrarSecretosWebhook } from './operador';
 
 const UNA_HORA = 3_600_000;
 
@@ -100,8 +104,15 @@ export async function arrancar(env: NodeJS.ProcessEnv = process.env): Promise<Se
     }
   }
   const cabeceraIpCliente = leerCabeceraIpCliente(env.FHN_IP_CLIENTE_CABECERA);
+  const redesIpCliente = leerRedesDeConfianza(env.FHN_IP_CLIENTE_REDES);
+  if (cabeceraIpCliente && !redesIpCliente.length) {
+    console.warn(
+      `AVISO: FHN_IP_CLIENTE_CABECERA=${cabeceraIpCliente} sin FHN_IP_CLIENTE_REDES: la cabecera se ignora y la ` +
+        'dirección del cliente es la del socket (todas las cajas detrás del proxy comparten cupo).',
+    );
+  }
   const rol = env.FHN_ROL ?? ROL_POR_DEFECTO;
-  if (modo === 'alojado' && !env.FHN_CLAVE_CIFRADO) throw new Error('El modo alojado requiere FHN_CLAVE_CIFRADO (32 bytes en base64).');
+  if (modo !== 'local' && !env.FHN_CLAVE_CIFRADO) throw new Error(`El modo ${modo} requiere FHN_CLAVE_CIFRADO (32 bytes en base64).`);
   const retencionTexto = env.FHN_RETENCION_DIAS ?? String(RETENCION_POR_DEFECTO);
   if (!/^\d{1,5}$/.test(retencionTexto)) throw new Error(`FHN_RETENCION_DIAS debe ser un número entero de días (no "${retencionTexto}").`);
   const retencion = Number(retencionTexto);
@@ -117,12 +128,6 @@ export async function arrancar(env: NodeJS.ProcessEnv = process.env): Promise<Se
   if (migrarTexto !== '0' && migrarTexto !== '1') throw new Error(`FHN_MIGRAR_AL_ARRANCAR debe ser 0 o 1 (no "${migrarTexto}").`);
   const migrarAlArrancar = migrarTexto === '1';
   const sinDueno = !migrarAlArrancar && !urlMigrar;
-  if (sinDueno && modo === 'local') {
-    throw new Error(
-      'FHN_MIGRAR_AL_ARRANCAR=0 sin FHN_MIGRAR_URL no sirve en modo local: al arrancar, el modo local prepara su tenant con el ' +
-        'dueño de las tablas. Define FHN_MIGRAR_URL o quita FHN_MIGRAR_AL_ARRANCAR.',
-    );
-  }
   if (urlMigrar && login === usuarioDeUrlSiHay(urlMigrar)) {
     throw new Error(
       `DATABASE_URL y FHN_MIGRAR_URL usan el mismo usuario («${login}»): la API correría como dueño de las tablas. ` +
@@ -161,11 +166,13 @@ export async function arrancar(env: NodeJS.ProcessEnv = process.env): Promise<Se
   let hayDemo = false;
   if (poolDueno) try {
     await esperarBase(poolDueno);
-    if (migrarAlArrancar) await migrarApi(poolDueno, rol, { login });
     if (modo === 'demo') {
       const reales = await datosRealesEnBase(poolDueno);
       if (reales.length) throw new Error(errorDatosRealesEnDemo(reales));
     }
+    if (migrarAlArrancar) await migrarApi(poolDueno, rol, { login });
+    else await exigirEsquemaApi(poolDueno, rol, consola);
+    if (cofre.cifra) await recifrarSecretosWebhook(poolDueno, cofre);
     if (modo === 'local') {
       const ajenos = await tenantsAjenosAlModoLocal(poolDueno);
       if (ajenos.length) throw new Error(errorTenantsAjenos(ajenos));
@@ -204,6 +211,24 @@ export async function arrancar(env: NodeJS.ProcessEnv = process.env): Promise<Se
   const poolApi = pool;
   try {
     await exigirEsquemaApi(poolApi, rol, consola);
+    if (sinDueno && modo === 'local') {
+      const preparado = await exigirLocalPreparado(poolApi, { rol, consola, demo: env.FHN_DEMO === '1' });
+      localSinLlaveAdmin = preparado.localSinLlaveAdmin;
+      hayDemo = preparado.hayDemo;
+    }
+    // El dueño ya recifró lo que pudo; si queda algún secreto en claro, no se sirve (el rol de la API puede
+    // consultarlo con esta función SECURITY DEFINER sin ver los secretos).
+    if (cofre.cifra) {
+      try {
+        await exigirSecretosWebhookCifrados(poolApi);
+      } catch (cause) {
+        throw new Error(
+          'No se pudo comprobar que todos los secretos de webhook estén cifrados (plano:). Arranca con FHN_MIGRAR_URL ' +
+          `o ejecuta «${consola} migrar» con la conexión del dueño y FHN_CLAVE_CIFRADO para recifrarlos.`,
+          { cause },
+        );
+      }
+    }
   } catch (e) {
     await poolApi.end().catch(() => undefined);
     throw e;
@@ -222,7 +247,7 @@ export async function arrancar(env: NodeJS.ProcessEnv = process.env): Promise<Se
     mantenimientoApi(poolApi, rol, retencion).catch((e) => console.error('Mantenimiento de retención', e));
   await mantener();
 
-  const app = crearApp({ pool: poolApi, modo, rol, cofre, consola, proxiesDeConfianza, cabeceraIpCliente, hayDemo, soloTenantsLocales: modo === 'local', demo: configDemo });
+  const app = crearApp({ pool: poolApi, modo, rol, cofre, consola, proxiesDeConfianza, cabeceraIpCliente, redesIpCliente, hayDemo, soloTenantsLocales: modo === 'local', demo: configDemo });
   const puerto = Number(env.PUERTO ?? 8787);
   const servidor = serve({ fetch: app.fetch, port: puerto, hostname: env.FHN_HOST ?? '0.0.0.0' });
   console.log(`factura-hn API (${modo}) en http://localhost:${puerto} · documentación en /docs`);

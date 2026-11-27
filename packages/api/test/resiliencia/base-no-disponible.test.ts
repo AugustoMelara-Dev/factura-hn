@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
 import { esBaseNoDisponible } from '../../src/errores';
+import { cofrePrueba } from '../ayuda';
 
 const conCodigo = (mensaje: string, code: string) => Object.assign(new Error(mensaje), { code });
 
@@ -49,7 +50,7 @@ describe('la API con la base caída', () => {
   it('responde 503 BASE_NO_DISPONIBLE con Retry-After, solución y enlace; el log lleva una línea sin traza', async () => {
     const log: unknown[][] = [];
     const caida = { query: async () => { throw conCodigo('connect ECONNREFUSED 127.0.0.1:5432', 'ECONNREFUSED'); }, connect: async () => { throw conCodigo('connect ECONNREFUSED 127.0.0.1:5432', 'ECONNREFUSED'); } };
-    const app = crearApp({ pool: caida as unknown as pg.Pool, modo: 'alojado', registrar: (...a) => log.push(a) });
+    const app = crearApp({ pool: caida as unknown as pg.Pool, modo: 'alojado', cofre: cofrePrueba, registrar: (...a) => log.push(a) });
     const r = await app.request('/v1/documentos', {
       method: 'POST',
       headers: { authorization: `Bearer fhn_live_${'a'.repeat(12)}_${'b'.repeat(43)}`, 'content-type': 'application/json', 'idempotency-key': 'venta-1', 'solicitud-id': 'caso-503' },
@@ -67,7 +68,7 @@ describe('la API con la base caída', () => {
   });
 
   it('el 503 está en el contrato de cada operación que declara 500, con Retry-After', async () => {
-    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: cofrePrueba });
     const doc = (await (await app.request('/openapi.json')).json()) as { paths: Record<string, Record<string, { responses: Record<string, { headers?: Record<string, unknown> }> }>> };
     let operaciones = 0;
     for (const item of Object.values(doc.paths)) {

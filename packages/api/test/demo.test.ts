@@ -15,7 +15,8 @@ import { generarTokenMcp, llaveDeTokenMcp, leerLlave } from '../src/llaves';
 import { datosRealesEnBase, pausarDemo, purgarEntornosDemo, resumenDemo } from '../src/operador';
 import { arrancar } from '../src/servidor';
 import { migrarApi } from '../src/esquema';
-import { caiAleatorio, cerrarPool, cliente, poolPrueba, ROL, URL_PG } from './ayuda';
+import { caiAleatorio, cerrarPool, cliente, cofrePrueba, poolPrueba, ROL, URL_PG } from './ayuda';
+import { verificarEscrituraDurantePurga } from './demo-purga.regresion';
 
 const conBase = describe.skipIf(!URL_PG);
 afterAll(cerrarPool);
@@ -30,7 +31,7 @@ function appDemo(cambios: Partial<ConfigDemo> = {}, o: { reloj?: { t: number } }
   const reloj = o.reloj ?? { t: Date.UTC(anio++, 0, 15, 15) };
   return poolPrueba().then((pool) => {
     const demo = configDemo({ maxEntornos: 1000, entornosPorIp: 100, creacionesPorMinuto: 1000, urlMcp: 'https://mcp.ejemplo.example/mcp', urlApi: 'https://api.ejemplo.example', ...cambios });
-    const app = crearApp({ pool, modo: 'demo', rol: ROL, demo, reloj: () => new Date(reloj.t), registrar: () => undefined });
+    const app = crearApp({ pool, modo: 'demo', rol: ROL, demo, cofre: cofrePrueba, reloj: () => new Date(reloj.t), registrar: () => undefined });
     return { app, reloj, pool, demo };
   });
 }
@@ -105,6 +106,10 @@ conBase('modo demo', () => {
     const llaveMcp = llaveDeTokenMcp(e.mcp.url.split('/').pop())!;
     const s = await json(await cliente(app, llaveMcp)('GET', '/v1/sesion'));
     expect(s.sesion?.tenant ?? s.tenant).toBe(e.entorno.id);
+    const conector = cliente(app, llaveMcp);
+    expect((await conector('GET', '/v1/llaves')).status).toBe(403);
+    expect((await conector('DELETE', `/v1/llaves/${e.mcp.prefijo}`)).status).toBe(403);
+    expect((await emitir(llaveMcp, app)).status).toBe(201);
   });
 
   it('aísla a dos visitantes: datos, llaves y tokens', async () => {
@@ -223,6 +228,10 @@ conBase('modo demo', () => {
     expect((await cliente(app, e.llave)('GET', '/v1/sesion')).status).toBe(401);
   });
 
+  it('rechaza un registro de CAI admitido durante la purga, sin dejar datos huérfanos', async () => {
+    await verificarEscrituraDurantePurga(await poolPrueba(), ROL);
+  });
+
   it('la limpieza nunca borra un tenant de producción ni datos con CAI real', async () => {
     const pool = await poolPrueba();
     const { crearTenant } = await import('../src/operador');
@@ -252,7 +261,8 @@ conBase('modo demo', () => {
   });
 
   it('límites: entornos por dirección y globales, solicitudes por entorno y documentos, con 429 y Retry-After', async () => {
-    const { app } = await appDemo({ entornosPorIp: 2, maxEntornos: 3, documentos: 2, solicitudesPorMinuto: 5 });
+    const reloj = { t: Date.UTC(2100, 0, 15, 15) };
+    const { app } = await appDemo({ entornosPorIp: 2, maxEntornos: 3, documentos: 2, solicitudesPorMinuto: 5 }, { reloj });
     const ip = '198.51.100.7';
     expect((await crear(app, ip)).status).toBe(201);
     expect((await crear(app, ip)).status).toBe(201);
@@ -276,6 +286,72 @@ conBase('modo demo', () => {
     for (let i = 0; i < 6; i++) r = await cliente(app, e.llave)('GET', '/v1/sesion');
     expect(r!.status).toBe(429);
     expect(Number(r!.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('mantiene el cupo de documentos al cambiar de mes dentro del mismo entorno', async () => {
+    const reloj = { t: Date.UTC(2199, 0, 31, 23) };
+    const { app } = await appDemo({ documentos: 1 }, { reloj });
+    const alta = await crear(app, '198.51.100.72');
+    expect(alta.status).toBe(201);
+    const { llave } = await json(alta);
+    expect((await emitir(llave, app)).status).toBe(201);
+    reloj.t += 8 * HORA;
+    const sesion = await json(await cliente(app, llave)('GET', '/v1/sesion'));
+    expect(sesion.sesion).toMatchObject({ documentosDelMes: 0, puedeEmitir: false });
+    const otra = await emitir(llave, app);
+    expect(otra.status).toBe(429);
+    expect((await json(otra)).error.codigo).toBe('DEMO_LIMITE_DOCUMENTOS');
+  });
+
+  it('50 ventas concurrentes respetan la cuota vitalicia de 10 documentos del entorno demo', async () => {
+    const reloj = { t: Date.UTC(2001, 0, 31, 23) };
+    const { app, pool } = await appDemo({ documentos: 10, solicitudesPorMinuto: 100 }, { reloj });
+    const alta = await crear(app, '198.51.100.73');
+    expect(alta.status).toBe(201);
+    const { llave, entorno, mcp } = await json(alta);
+    const visitante = cliente(app, llave);
+    const conector = cliente(app, llaveDeTokenMcp(new URL(mcp.url).pathname.split('/').pop()!)!);
+    // Ambas llaves emiten en el mismo entorno; cada una se mantiene dentro de su límite de solicitudes.
+    const enviar = (i: number) => (i % 2 === 0 ? visitante : conector)(
+      'POST', '/v1/documentos', venta(`Venta ficticia ${i}`), { 'idempotency-key': `demo-cuota-${i}` },
+    );
+    const respuestas = await Promise.all(Array.from({ length: 50 }, (_, i) => enviar(i)));
+    const aceptadas = respuestas.filter((r) => r.status === 201);
+    const rechazadas = respuestas.filter((r) => r.status === 429);
+    expect(aceptadas).toHaveLength(10);
+    expect(rechazadas).toHaveLength(40);
+    const exigirCuotaAgotada = async (r: Response) => {
+      expect(r.status).toBe(429);
+      expect((await json(r)).error.codigo).toBe('DEMO_LIMITE_DOCUMENTOS');
+      expect(Number(r.headers.get('retry-after'))).toBeGreaterThan(0);
+    };
+    for (const r of rechazadas) await exigirCuotaAgotada(r);
+    const documentos = await Promise.all(aceptadas.map(async (r) => (await json(r)).documento));
+    const numeros = documentos.map((d) => d.numero).sort();
+    expect(numeros).toEqual(Array.from({ length: 10 }, (_, i) => `000-001-01-${String(i + 1).padStart(8, '0')}`));
+
+    // En febrero el entorno sigue vigente y su contador mensual está a cero.
+    reloj.t += 8 * HORA;
+    const sesion = await visitante('GET', '/v1/sesion');
+    expect(sesion.status).toBe(200);
+    expect((await json(sesion)).sesion).toMatchObject({ documentosDelMes: 0, puedeEmitir: false });
+    await exigirCuotaAgotada(await enviar(respuestas.indexOf(rechazadas[0]!)));
+    const repetida = await enviar(respuestas.indexOf(aceptadas[0]!));
+    expect(repetida.status).toBe(201);
+    expect(repetida.headers.get('idempotency-replayed')).toBe('true');
+    expect((await json(repetida)).documento).toEqual(documentos[0]);
+
+    const claves = respuestas.flatMap((r, i) => r.status === 201 ? [`demo-cuota-${i}`] : []).sort();
+    const { rows } = await pool.query(
+      `SELECT (SELECT array_agg(numero ORDER BY numero) FROM fhn_documentos WHERE tenant = $1) AS numeros,
+              (SELECT ultimo FROM fhn_series WHERE tenant = $1 AND identificador = '000-001-01') AS ultimo,
+              (SELECT jsonb_object_agg(mes, documentos) FROM api_uso WHERE tenant = $1) AS uso,
+              (SELECT array_agg(clave ORDER BY clave COLLATE "C") FROM api_idempotencia WHERE tenant = $1) AS claves,
+              (SELECT count(*)::int FROM api_bitacora WHERE tenant = $1 AND accion = 'documento.emitido') AS auditoria_api,
+              (SELECT count(*)::int FROM fhn_eventos WHERE tenant = $1 AND tipo = 'DOCUMENTO_EMITIDO') AS auditoria_fiscal`,
+      [entorno.id],
+    );
+    expect(rows).toEqual([{ numeros, ultimo: 10, uso: { '2001-01': 10 }, claves, auditoria_api: 10, auditoria_fiscal: 10 }]);
   });
 
   it('un entorno que se pasa de sus límites no gasta el cupo global: los demás siguen atendidos', async () => {
@@ -383,25 +459,25 @@ conBase('modo demo', () => {
     const pool = await poolPrueba();
     const demo = configDemo({ entornosPorIp: 1, maxEntornos: 1000, creacionesPorMinuto: 1000 });
     const reloj = Date.UTC(anio++, 0, 1);
-    const conCabecera = crearApp({ pool, modo: 'demo', rol: ROL, demo, reloj: () => new Date(reloj), cabeceraIpCliente: 'fly-client-ip', registrar: () => undefined });
+    const conCabecera = crearApp({ pool, modo: 'demo', rol: ROL, demo, cofre: cofrePrueba, reloj: () => new Date(reloj), cabeceraIpCliente: 'fly-client-ip', redesIpCliente: ['10.0.0.0/8'], registrar: () => undefined });
     // Mismo socket (el proxy), clientes distintos: cada uno con su cupo.
     expect((await crear(conCabecera, '10.0.0.1', { 'fly-client-ip': '203.0.113.50' })).status).toBe(201);
     expect((await crear(conCabecera, '10.0.0.1', { 'fly-client-ip': '203.0.113.51' })).status).toBe(201);
     expect((await crear(conCabecera, '10.0.0.1', { 'fly-client-ip': '203.0.113.50' })).status).toBe(429);
     // Sin configurarla, la cabecera no cuenta: el socket manda.
-    const sin = crearApp({ pool, modo: 'demo', rol: ROL, demo: configDemo({ entornosPorIp: 1, maxEntornos: 1000, creacionesPorMinuto: 1000 }), reloj: () => new Date(reloj), registrar: () => undefined });
+    const sin = crearApp({ pool, modo: 'demo', rol: ROL, demo: configDemo({ entornosPorIp: 1, maxEntornos: 1000, creacionesPorMinuto: 1000 }), cofre: cofrePrueba, reloj: () => new Date(reloj), registrar: () => undefined });
     expect((await crear(sin, '10.0.0.2', { 'fly-client-ip': '203.0.113.60' })).status).toBe(201);
     expect((await crear(sin, '10.0.0.2', { 'fly-client-ip': '203.0.113.61' })).status).toBe(429);
     // IPv6 entre corchetes en la cabecera: se reconoce y cuenta por su /64.
     const relojV6 = Date.UTC(anio++, 0, 1);
-    const v6 = crearApp({ pool, modo: 'demo', rol: ROL, demo, reloj: () => new Date(relojV6), cabeceraIpCliente: 'fly-client-ip', registrar: () => undefined });
+    const v6 = crearApp({ pool, modo: 'demo', rol: ROL, demo, cofre: cofrePrueba, reloj: () => new Date(relojV6), cabeceraIpCliente: 'fly-client-ip', redesIpCliente: ['10.0.0.0/8'], registrar: () => undefined });
     expect((await crear(v6, '10.0.0.3', { 'fly-client-ip': '[2001:db8:5:6::1]' })).status).toBe(201);
     expect((await crear(v6, '10.0.0.4', { 'fly-client-ip': '2001:db8:5:6::2' })).status).toBe(429);
   });
 
   it('fuera del modo demo la ruta no existe', async () => {
     const pool = await poolPrueba();
-    const app = crearApp({ pool, modo: 'alojado', rol: ROL, registrar: () => undefined });
+    const app = crearApp({ pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined });
     const r = await crear(app);
     expect(r.status).toBe(404);
   });
@@ -457,7 +533,7 @@ conBase('arranque en modo demo', () => {
     u.searchParams.set('options', `-c search_path=${esquema}`);
     return { url: u.toString(), cerrar: () => p.query(`DROP SCHEMA ${esquema} CASCADE`) };
   }
-  const ENV = { FHN_MODO: 'demo', FHN_ROL: ROL, PUERTO: '0', FHN_HOST: '127.0.0.1', FHN_PROXIES_DE_CONFIANZA: '0', FHN_DEMO_SECRETO: 'x'.repeat(32) };
+  const ENV = { FHN_MODO: 'demo', FHN_ROL: ROL, PUERTO: '0', FHN_HOST: '127.0.0.1', FHN_PROXIES_DE_CONFIANZA: '0', FHN_DEMO_SECRETO: 'x'.repeat(32), FHN_CLAVE_CIFRADO: Buffer.alloc(32, 7).toString('base64'), FHN_IP_CLIENTE_REDES: '10.0.0.0/8' };
 
   it('se niega sin saber la dirección del visitante, con FHN_DEMO=1 o con una base con datos reales', async () => {
     const b = await baseAparte();
@@ -697,7 +773,6 @@ conBase('arranque en modo demo', () => {
     const p = new pg.Pool({ connectionString: url(dueno), max: 2 });
     try {
       await expect(arrancar({ ...env, FHN_MIGRAR_AL_ARRANCAR: 'no' })).rejects.toThrow(/FHN_MIGRAR_AL_ARRANCAR debe ser 0 o 1/);
-      await expect(arrancar({ ...env, FHN_MODO: 'local' })).rejects.toThrow(/no sirve en modo local/);
       // Sin migrar todavía: se niega por el esquema, sin intentar migrar.
       await expect(arrancar(env)).rejects.toThrow(/versión anterior/);
       expect((await admin.query('SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = $1', [esquema])).rows[0].n).toBe(0);

@@ -10,13 +10,16 @@
  */
 export { crearApp, VERSION_API } from './app';
 export type { ConfigApi, Sesion } from './app';
-export { exigirEsquemaApi, migrarApi, ESQUEMA_API, ROL_POR_DEFECTO, VERSION_ESQUEMA_API } from './esquema';
+export { exigirEsquemaApi, exigirSecretosWebhookCifrados, migrarApi, ESQUEMA_API, ROL_POR_DEFECTO, VERSION_ESQUEMA_API } from './esquema';
 export { ErrorApi, LimitadorSolicitudes } from './errores';
 export { generarLlave, generarTokenMcp, llaveDeTokenMcp, prefijoDe } from './llaves';
 export { configDemo, leerConfigDemo, RUTA_ENTORNOS_DEMO } from './demo';
 export type { ConfigDemo } from './demo';
 export type { RolLlave } from './llaves';
-export { crearTenant, crearLlaveOperador, crearLlaveDemo, iniciarLocal, purgarEntornosDemo, pausarDemo, resumenDemo, TENANT_LOCAL, TENANT_DEMO, CAI_DEMO } from './operador';
+export {
+  crearTenant, crearLlaveOperador, crearLlaveDemo, iniciarLocal, purgarEntornosDemo, pausarDemo,
+  recifrarSecretosWebhook, resumenDemo, TENANT_LOCAL, TENANT_DEMO, CAI_DEMO,
+} from './operador';
 export {
   CofreSecretos,
   despacharWebhooks,
