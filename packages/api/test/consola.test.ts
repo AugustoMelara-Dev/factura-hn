@@ -8,7 +8,7 @@ import { crearApp } from '../src/app';
 import { ejecutarConsola } from '../src/consola';
 import { iniciarLocal, TENANT_DEMO } from '../src/operador';
 import { arrancar } from '../src/servidor';
-import { migrarApi } from '../src/esquema';
+import { migrarApi, VERSION_ESQUEMA_API } from '../src/esquema';
 import { cerrarPool, cliente, EMISOR, poolPrueba, ROL, URL_PG } from './ayuda';
 
 const conBase = describe.skipIf(!URL_PG);
@@ -85,6 +85,55 @@ describe('consola: ayuda y uso', () => {
   it('el servidor rechaza un FHN_PROXIES_DE_CONFIANZA que no es un número', async () => {
     await expect(arrancar({ DATABASE_URL: 'postgres://nadie@127.0.0.1:1/x', FHN_PROXIES_DE_CONFIANZA: 'uno' })).rejects.toThrow(/FHN_PROXIES_DE_CONFIANZA/);
   });
+
+  it('«migrar» detecta una clave de cifrado inválida antes de conectarse', async () => {
+    const r = await correr(['migrar'], { DATABASE_URL: 'postgres://nadie@127.0.0.1:1/x', FHN_CLAVE_CIFRADO: 'corta' });
+    expect(r).toMatchObject({ codigo: 1, error: expect.stringContaining('FHN_CLAVE_CIFRADO debe ser de 32 bytes') });
+  });
+
+  it('«migrar --preparar-local» rechaza otros modos y el mismo LOGIN para las dos conexiones', async () => {
+    const url = 'postgres://nadie@127.0.0.1:1/x';
+    for (const FHN_MODO of ['alojado', 'demo']) {
+      const r = await correr(['migrar', '--preparar-local'], { DATABASE_URL: url, FHN_MODO });
+      expect(r).toMatchObject({ codigo: 1, error: expect.stringContaining('solo se usa con FHN_MODO=local') });
+    }
+    const r = await correr(['migrar', '--preparar-local'], { DATABASE_URL: url, FHN_MIGRAR_URL: url });
+    expect(r).toMatchObject({ codigo: 1, error: expect.stringContaining('deben usar roles distintos') });
+  });
+});
+
+conBase('consola: preparar el negocio', () => {
+  it('prepara el tenant local sin generar llaves y permite reintentar', async () => {
+    const p = await poolPrueba();
+    const esquema = `prueba_local_${randomBytes(4).toString('hex')}`;
+    await p.query(`CREATE SCHEMA ${esquema}`);
+    const u = new URL(URL_PG!);
+    u.searchParams.set('options', `-c search_path=${esquema}`);
+    const env = { FHN_MIGRAR_URL: u.toString(), FHN_ROL: ROL, FHN_MODO: 'local' };
+    try {
+      expect((await correr(['migrar'], env)).codigo).toBe(0);
+      expect((await p.query(`SELECT tenant FROM ${esquema}.api_tenants`)).rows).toEqual([]);
+      await p.query(`INSERT INTO ${esquema}.api_tenants (tenant, nombre) VALUES ('externo', 'Otro negocio')`);
+      expect(await correr(['migrar', '--preparar-local'], env)).toMatchObject({
+        codigo: 1, error: expect.stringContaining('tenants de otros negocios'),
+      });
+      await p.query(`UPDATE ${esquema}.api_tenants SET activo = false WHERE tenant = 'externo'`);
+      for (let i = 0; i < 2; i++) {
+        const r = await correr(['migrar', '--preparar-local'], env);
+        expect(r).toEqual({ codigo: 0, log: 'Esquema al día. Instalación local preparada.', error: '' });
+      }
+      expect((await p.query(`SELECT tenant, modo FROM ${esquema}.api_tenants WHERE tenant = 'local'`)).rows)
+        .toEqual([{ tenant: 'local', modo: 'produccion' }]);
+      expect((await p.query(`SELECT tenant FROM ${esquema}.api_bitacora WHERE accion = 'tenant.creado'`)).rows)
+        .toEqual([{ tenant: 'local' }]);
+      expect((await p.query(`SELECT tenant FROM ${esquema}.api_llaves`)).rows).toEqual([]);
+      expect(await correr(['llave', 'crear', 'local', '--rol', 'admin'], env)).toMatchObject({
+        codigo: 0, log: expect.stringContaining('fhn_live_'),
+      });
+    } finally {
+      await p.query(`DROP SCHEMA ${esquema} CASCADE`);
+    }
+  });
 });
 
 conBase('consola: demo llave', () => {
@@ -143,6 +192,52 @@ conBase('consola: demo llave', () => {
       expect(r.codigo).toBe(1);
       expect(r.error).toMatch(/no es el de demostración/);
       expect((await propio.query("SELECT count(*)::int AS n FROM api_llaves WHERE tenant = 'demo'")).rows[0].n).toBe(0);
+    } finally {
+      await propio.end();
+      await p.query(`DROP SCHEMA ${esquema} CASCADE`);
+    }
+  });
+});
+
+conBase('consola: migración demo', () => {
+  it('acepta una base vacía y upgrades demo; rechaza una base de negocio antes de migrarla o recifrarla', async () => {
+    const p = await poolPrueba();
+    const esquema = `prueba_demo_${randomBytes(4).toString('hex')}`;
+    await p.query(`CREATE SCHEMA ${esquema}`);
+    const u = new URL(URL_PG!);
+    u.searchParams.set('options', `-c search_path=${esquema}`);
+    const propio = new pg.Pool({ connectionString: u.toString(), max: 2 });
+    const env = {
+      DATABASE_URL: u.toString(), FHN_ROL: ROL, FHN_MODO: 'demo', FHN_CLAVE_CIFRADO: Buffer.alloc(32, 7).toString('base64'),
+      FHN_PROXIES_DE_CONFIANZA: '0', FHN_DEMO_SECRETO: 'x'.repeat(32),
+    };
+    const migracion = `api-v${VERSION_ESQUEMA_API}-${ROL}`;
+    try {
+      expect(await correr(['migrar'], env)).toMatchObject({ codigo: 0, log: expect.stringContaining('La base es solo de la demostración') });
+      await propio.query(`INSERT INTO api_tenants (tenant, nombre, modo) VALUES ('d-demo', 'Demo', 'prueba');
+                          INSERT INTO api_demo_entornos (tenant, creado, expira, origen) VALUES ('d-demo', now(), now() + interval '1 day', repeat('0', 32));
+                          ALTER TABLE api_llaves DROP COLUMN solo_mcp;
+                          INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre)
+                          VALUES ('000000000001', 'd-demo', ''::bytea, 'admin', 'MCP remoto (demo)'),
+                                 ('000000000002', 'd-demo', ''::bytea, 'admin', 'Administración')`);
+      await propio.query('DELETE FROM fhn_migraciones WHERE clave = $1', [migracion]);
+      expect(await correr(['migrar'], env)).toMatchObject({ codigo: 0 });
+      expect((await propio.query("SELECT solo_mcp FROM fhn_api_autenticar('000000000001')")).rows).toEqual([{ solo_mcp: true }]);
+      expect((await propio.query("SELECT solo_mcp FROM fhn_api_autenticar('000000000002')")).rows).toEqual([{ solo_mcp: false }]);
+
+      await propio.query(`INSERT INTO api_tenants (tenant, nombre) VALUES ('negocio', 'Negocio');
+                          INSERT INTO api_webhooks (tenant, url, secreto, secreto_anterior, eventos)
+                          VALUES ('negocio', 'https://example.invalid', 'plano:actual', 'plano:anterior', '{}');
+                          DROP TRIGGER fhn_api_webhook_desactivado ON api_webhooks;
+                          ALTER TABLE api_webhooks DROP COLUMN desactivado`);
+      await propio.query('DELETE FROM fhn_migraciones WHERE clave = $1', [migracion]);
+      expect(await correr(['migrar'], env)).toMatchObject({ codigo: 1, error: expect.stringMatching(/datos reales.*«negocio» es de producción/) });
+      await expect(arrancar(env)).rejects.toThrow(/datos reales.*«negocio» es de producción/);
+      expect((await propio.query(`SELECT 1 FROM pg_attribute WHERE attrelid = 'api_webhooks'::regclass
+                                  AND attname = 'desactivado' AND NOT attisdropped`)).rowCount).toBe(0);
+      expect((await propio.query('SELECT 1 FROM fhn_migraciones WHERE clave = $1', [migracion])).rowCount).toBe(0);
+      expect((await propio.query("SELECT secreto, secreto_anterior FROM api_webhooks WHERE tenant = 'negocio'")).rows)
+        .toEqual([{ secreto: 'plano:actual', secreto_anterior: 'plano:anterior' }]);
     } finally {
       await propio.end();
       await p.query(`DROP SCHEMA ${esquema} CASCADE`);

@@ -7,6 +7,7 @@ import { writeFileSync } from 'node:fs';
 import type pg from 'pg';
 import { crearApp } from './app';
 import { migrarApi, ROL_POR_DEFECTO } from './esquema';
+import { CofreSecretos } from './webhooks';
 import {
   bloqueLlavesDemo,
   consolaDe,
@@ -16,13 +17,17 @@ import {
   datosRealesEnBase,
   errorDatosRealesEnDemo,
   errorTenantEnModoLocal,
+  errorTenantsAjenos,
+  iniciarLocal,
   LEYENDA_PRUEBA,
   pausarDemo,
   purgarEntornosDemo,
+  recifrarSecretosWebhook,
   resumenDemo,
   TENANTS_RESERVADOS,
+  tenantsAjenosAlModoLocal,
 } from './operador';
-import { crearPool, urlDueno, usuarioDeUrl } from './pool';
+import { crearPool, urlDueno, usuarioDeUrl, usuarioDeUrlSiHay } from './pool';
 
 export interface SalidaConsola {
   log: (texto: string) => void;
@@ -45,11 +50,14 @@ interface Comando {
 const COMANDOS: Comando[] = [
   {
     nombre: ['migrar'],
-    uso: 'migrar',
+    uso: 'migrar [--preparar-local]',
     descripcion:
       'Crea o actualiza las tablas de la API. El servidor también migra al arrancar, salvo con FHN_MIGRAR_AL_ARRANCAR=0. Con ' +
-      'FHN_MODO=demo, además se niega si la base tiene datos que no son de la demostración.',
+      'FHN_MODO=demo se niega antes de migrar si la base tiene datos que no son de la demostración. Con ' +
+      'FHN_CLAVE_CIFRADO recifra los secretos de webhooks en claro. --preparar-local comprueba que la base solo sirva a un ' +
+      'negocio y crea el tenant local si falta, para que la API arranque sin la conexión del dueño.',
     posicionales: { obligatorios: [] },
+    banderas: ['preparar-local'],
     usaBase: true,
   },
   {
@@ -216,8 +224,10 @@ export async function ejecutarConsola(
   try {
     const { posicionales, opciones, banderas } = leerArgumentos(comando, resto);
     const clave = comando.nombre.join(' ');
+    const prepararLocal = banderas.has('preparar-local');
     if (clave === 'openapi') {
-      const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+      // Solo genera la especificación: el cofre no cifra nada real, pero `crearApp` exige uno fuera del modo local.
+      const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: new CofreSecretos(Buffer.alloc(32, 0).toString('base64')) });
       const doc = await (await app.request('/openapi.json')).text();
       if (posicionales[0]) writeFileSync(posicionales[0], `${JSON.stringify(JSON.parse(doc), null, 2)}\n`);
       else salida.log(doc);
@@ -247,6 +257,9 @@ export async function ejecutarConsola(
     if (clave === 'tenant crear' && (env.FHN_MODO ?? 'local') !== 'alojado' && !TENANTS_RESERVADOS.includes(posicionales[0]!)) {
       throw new Error(errorTenantEnModoLocal(posicionales[0]!));
     }
+    if (prepararLocal && (env.FHN_MODO ?? 'local') !== 'local') {
+      throw new ErrorUso('--preparar-local solo se usa con FHN_MODO=local.', comando);
+    }
 
     let url: string;
     try {
@@ -258,18 +271,31 @@ export async function ejecutarConsola(
     // El rol LOGIN solo se prepara con `migrar`: los demás comandos no dependen de cómo se llame el usuario de
     // DATABASE_URL (p. ej. «usuario@servidor» o con mayúsculas).
     const login = clave === 'migrar' && env.FHN_MIGRAR_URL && env.DATABASE_URL ? usuarioDeUrl(env.DATABASE_URL) : undefined;
+    if (prepararLocal && login && login === usuarioDeUrlSiHay(url)) {
+      throw new Error('DATABASE_URL y FHN_MIGRAR_URL deben usar roles distintos: el LOGIN de la API y el dueño de las tablas.');
+    }
+    const cofre = clave === 'migrar' ? new CofreSecretos(env.FHN_CLAVE_CIFRADO) : undefined;
     pool = crearPool(url, 2);
+    if (env.FHN_MODO === 'demo') {
+      const reales = await datosRealesEnBase(pool);
+      if (reales.length) throw new Error(errorDatosRealesEnDemo(reales));
+    }
     await migrarApi(pool, rol, { login });
 
     switch (clave) {
       case 'migrar':
-        // La demostración pública: la misma revisión que hace la API al arrancar con el dueño. Así, con la API
-        // arrancando sin credenciales de dueño (FHN_MIGRAR_AL_ARRANCAR=0), una base con datos reales no pasa.
-        if (env.FHN_MODO === 'demo') {
-          const reales = await datosRealesEnBase(pool);
-          if (reales.length) throw new Error(errorDatosRealesEnDemo(reales));
+        if (prepararLocal) {
+          const ajenos = await tenantsAjenosAlModoLocal(pool);
+          if (ajenos.length) throw new Error(errorTenantsAjenos(ajenos));
         }
-        salida.log(env.FHN_MODO === 'demo' ? 'Esquema al día. La base es solo de la demostración.' : 'Esquema al día.');
+        if (cofre?.cifra) await recifrarSecretosWebhook(pool, cofre);
+        if (prepararLocal) {
+          const { demo } = await iniciarLocal(pool, { rol, demo: env.FHN_DEMO === '1' });
+          salida.log('Esquema al día. Instalación local preparada.');
+          if (demo) salida.log(bloqueLlavesDemo({ caja: demo.llaveCaja, admin: demo.llaveAdmin }, consola));
+        } else {
+          salida.log(env.FHN_MODO === 'demo' ? 'Esquema al día. La base es solo de la demostración.' : 'Esquema al día.');
+        }
         return 0;
       case 'tenant crear': {
         const r = await crearTenant(pool, {

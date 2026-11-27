@@ -6,8 +6,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mantenimientoApi, migrarApi, rolLoginApi } from '../src/esquema';
-import { comandoLlaveAdminLocal, crearLlaveOperador, crearTenant, TENANT_DEMO, TENANT_LOCAL } from '../src/operador';
+import { mantenimientoApi, migrarApi, rolLoginApi, VERSION_ESQUEMA_API } from '../src/esquema';
+import { comandoLlaveAdminLocal, crearLlaveOperador, crearTenant, iniciarLocal, TENANT_DEMO, TENANT_LOCAL } from '../src/operador';
 import { usuarioDeUrlSiHay } from '../src/pool';
 import { arrancar } from '../src/servidor';
 import { CofreSecretos, despacharWebhooks } from '../src/webhooks';
@@ -236,6 +236,61 @@ describe.skipIf(!URL_PG)('arranque', () => {
     await expect(arrancar({ ...base, DATABASE_URL: url(), FHN_MODO: 'local' })).rejects.toThrow(/otro-negocio/);
   });
 
+  it('en modo local sin credencial del dueño exige una base preparada y conserva el control de tenants con FORCE RLS', async () => {
+    const sufijo = hex();
+    const [dueno, app, login] = [`fhn_dueno_${sufijo}`, `fhn_app_${sufijo}`, `fhn_api_${sufijo}`];
+    roles.push(login, app, dueno);
+    const p = await poolPrueba();
+    await p.query(`CREATE ROLE ${dueno} LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS`);
+    const url = await esquemaNuevo(dueno);
+    const administrador = nuevoPool(url(dueno));
+    await migrarApi(administrador, app, { login });
+    const api = nuevoPool(url(login));
+    const env = { ...base, DATABASE_URL: url(login), FHN_ROL: app, FHN_MODO: 'local', FHN_MIGRAR_AL_ARRANCAR: '0' };
+    await expect(arrancar(env)).rejects.toThrow(/migrar --preparar-local/);
+    expect((await p.query(`SELECT tenant FROM ${url.esquema}.api_tenants`)).rows).toEqual([]);
+    await iniciarLocal(administrador, { rol: app });
+    await expect(arrancar({ ...env, DATABASE_URL: url(dueno) })).rejects.toThrow(/dueño de las tablas/);
+    await expect(arrancar({ ...env, FHN_DEMO: '1' })).rejects.toThrow(/migrar --preparar-local/);
+
+    await expect(api.query('SELECT * FROM api_tenants_indice')).rejects.toThrow(/permission denied/);
+    await expect(api.query('SELECT * FROM api_llaves')).rejects.toThrow(/permission denied/);
+    expect((await api.query('SELECT * FROM fhn_api_estado_local()')).rows).toEqual([
+      { ajenos: false, local_preparado: true, local_sin_llave_admin: true, hay_demo: false },
+    ]);
+    await (await arrancar(env)).cerrar();
+    expect(salida.log.join('\n')).toContain('llave crear local');
+    expect(salida.log.join('\n')).not.toMatch(LLAVE);
+
+    const llave = await crearLlaveOperador(administrador, { tenant: TENANT_LOCAL, rol: 'admin', nombre: 'Administración' });
+    const tabla = `${url.esquema}.api_tenants`;
+    await p.query(`INSERT INTO ${tabla} (tenant, nombre) VALUES ('negocio-reservado', 'Otro negocio')`);
+    expect((await administrador.query("SELECT tenant FROM api_tenants_indice WHERE tenant = 'negocio-reservado'")).rowCount).toBe(1);
+    // Simula la actualización desde la versión sin índice: el tenant ajeno sigue existiendo y no tiene llaves.
+    await p.query(`DROP TRIGGER fhn_api_registrar_tenant ON ${tabla}; DROP TABLE ${url.esquema}.api_tenants_indice`);
+    await p.query(`DELETE FROM ${url.esquema}.fhn_migraciones WHERE clave = $1`, [`api-v${VERSION_ESQUEMA_API}-${app}`]);
+    await expect(arrancar(env)).rejects.toThrow(/índice de tenants/);
+    await migrarApi(administrador, app, { login });
+    expect((await administrador.query('SELECT tenant FROM api_tenants')).rows).toEqual([]);
+    const error = await arrancar(env).then(async (s) => { await s.cerrar(); return ''; }, (e: Error) => e.message);
+    expect(error).toContain('tenants de otros negocios');
+    expect(error).not.toContain('negocio-reservado');
+
+    await p.query(`UPDATE ${tabla} SET activo = false WHERE tenant = 'negocio-reservado'`);
+    salida.log.length = 0;
+    const s = await arrancar(env);
+    try {
+      expect((await cliente(s.app, llave)('GET', '/v1/sesion')).status).toBe(200);
+      expect(salida.log.join('\n')).not.toContain('llave crear local');
+    } finally {
+      await s.cerrar();
+    }
+    await crearLlaveOperador(administrador, { tenant: 'negocio-reservado', rol: 'admin', nombre: 'Administración' });
+    await expect(arrancar(env)).rejects.toThrow(/tenants de otros negocios/);
+    expect((await p.query('SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass', [tabla])).rows)
+      .toEqual([{ relforcerowsecurity: true }]);
+  });
+
   it('en modo local, la llave de un tenant creado con la API en marcha recibe 403 TENANT_FUERA_DEL_MODO_LOCAL', async () => {
     const url = await esquemaNuevo();
     const pool = nuevoPool(url());
@@ -287,6 +342,84 @@ describe.skipIf(!URL_PG)('arranque', () => {
       await p.query(`CREATE ROLE ${login} LOGIN ${miembro}`);
       await expect(arrancar({ ...base, DATABASE_URL: url(login), FHN_MIGRAR_URL: url(), FHN_MODO: 'local' }), login).rejects.toThrow(motivo);
     }
+  });
+
+  it('sondea y recifra ambos secretos incluso con FORCE RLS, un dueño sin BYPASSRLS y tenants sin llaves', async (ctx) => {
+    const p = await poolPrueba();
+    if (!(await p.query('SELECT rolsuper FROM pg_roles WHERE rolname = current_user')).rows[0]?.rolsuper) return ctx.skip();
+    const sufijo = hex();
+    const [dueno, app, login] = [`fhn_dueno_${sufijo}`, `fhn_app_${sufijo}`, `fhn_api_${sufijo}`];
+    roles.push(login, app, dueno);
+    await p.query(`CREATE ROLE ${dueno} LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS`);
+    const url = await esquemaNuevo(dueno);
+    const duenoPool = nuevoPool(url(dueno));
+    await migrarApi(duenoPool, app, { login });
+    const clave = randomBytes(32).toString('base64');
+    const cofre = new CofreSecretos(clave);
+    const yaCifrado = cofre.guardar('sin-cambiar');
+    const gracia = new Date('2099-01-01T00:00:00Z');
+
+    // Estado legado: no hay catálogo auxiliar ni app que haya creado llaves para estos dos tenants.
+    const esquema = url.esquema;
+    await p.query(`DROP TRIGGER fhn_api_registrar_tenant_webhook ON ${esquema}.api_webhooks`);
+    await p.query(`DROP TABLE ${esquema}.api_webhooks_tenants`);
+    await p.query(`DELETE FROM ${esquema}.fhn_migraciones WHERE clave = $1`, [`api-v${VERSION_ESQUEMA_API}-${app}`]);
+    await p.query(`INSERT INTO ${esquema}.api_tenants (tenant, nombre) VALUES ('primero', 'Primero'), ('segundo', 'Segundo')`);
+    await p.query(`INSERT INTO ${esquema}.api_webhooks (tenant, url, secreto, secreto_anterior, anterior_hasta, eventos)
+                   VALUES ('primero', 'https://example.invalid', 'plano:actual', NULL, NULL, '{}'),
+                          ('segundo', 'https://example.invalid', $1, 'plano:anterior', $2, '{}')`, [yaCifrado, gracia]);
+    await migrarApi(duenoPool, app, { login });
+
+    const runtime = nuevoPool(url(login));
+    const consulta = 'SELECT fhn_api_hay_secretos_planos() AS hay';
+    expect((await duenoPool.query('SELECT tenant FROM api_webhooks')).rows).toEqual([]);
+    await expect(runtime.query('SELECT secreto_anterior FROM api_webhooks')).rejects.toThrow(/permission denied/);
+    await p.query(`UPDATE ${esquema}.api_webhooks SET secreto = $1 WHERE tenant = 'primero'`, [cofre.guardar('actual')]);
+    expect((await runtime.query(consulta)).rows).toEqual([{ hay: true }]);
+    await p.query(`UPDATE ${esquema}.api_webhooks SET secreto = 'plano:actual' WHERE tenant = 'primero'`);
+    const env = { ...base, FHN_ROL: app, FHN_MODO: 'alojado', FHN_CLAVE_CIFRADO: clave, DATABASE_URL: url(login), FHN_MIGRAR_AL_ARRANCAR: '0' };
+    await expect(arrancar(env)).rejects.toThrow(/plano:/);
+
+    await (await arrancar({ ...env, FHN_MIGRAR_URL: url(dueno) })).cerrar();
+    const [primero, segundo] = (await p.query<{ secreto: string; secreto_anterior: string | null; anterior_hasta: Date | null }>(
+      `SELECT secreto, secreto_anterior, anterior_hasta FROM ${esquema}.api_webhooks ORDER BY tenant`,
+    )).rows;
+    expect(primero!.secreto).toMatch(/^gcm:/);
+    expect(cofre.leer(primero!.secreto)).toBe('actual');
+    expect(segundo).toMatchObject({ secreto: yaCifrado, anterior_hasta: gracia });
+    expect(segundo!.secreto_anterior).toMatch(/^gcm:/);
+    expect(cofre.leer(segundo!.secreto_anterior!)).toBe('anterior');
+    expect((await runtime.query(consulta)).rows).toEqual([{ hay: false }]);
+    expect((await p.query('SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass', [`${esquema}.api_webhooks`])).rows)
+      .toEqual([{ relforcerowsecurity: true }]);
+  });
+
+  it('los cupos demo cuentan altas confirmadas aunque la siguiente solicitud traiga un reloj anterior', async () => {
+    const url = await esquemaNuevo();
+    const p = nuevoPool(url());
+    await migrarApi(p, ROL);
+    const crear = async (tenant: string, creado: string, origen: string, maxPorOrigen: number, maxActivos: number) => {
+      const c = await p.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SET LOCAL ROLE ${ROL}`);
+        await c.query("SELECT set_config('factura_hn.tenant', $1, true)", [tenant]);
+        const r = await c.query<{ estado: string }>(
+          `SELECT estado FROM fhn_api_crear_entorno_demo($1, 'Demo', $2::timestamptz, $2::timestamptz + interval '1 day', $3, $4, $5, 10)`,
+          [tenant, creado, origen, maxPorOrigen, maxActivos],
+        );
+        await c.query('COMMIT');
+        return r.rows[0]?.estado;
+      } finally {
+        await c.query('ROLLBACK');
+        c.release();
+      }
+    };
+    const tarde = '2026-01-01T01:00:00Z';
+    const temprano = '2026-01-01T00:00:00Z';
+    expect(await crear('primero', tarde, 'a'.repeat(32), 1, 1)).toBe('ok');
+    expect(await crear('por-origen', temprano, 'a'.repeat(32), 1, 10)).toBe('por_origen');
+    expect(await crear('global', temprano, 'b'.repeat(32), 10, 1)).toBe('global');
   });
 
   it('dueño sin superusuario (Postgres administrado): migra, arranca, mantiene y devuelve el tenant de quien llama, también con error', async () => {

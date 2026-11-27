@@ -4,26 +4,39 @@
  * Seguridad:
  * - Todas llevan `tenant` y RLS con la política `fhn_por_tenant` (la misma de las tablas fiscales). La API
  *   corre cada transacción como el rol de la aplicación (sin BYPASSRLS) con `factura_hn.tenant` fijado.
- * - Dos tablas se leen antes de saber el tenant o para todos los tenants, y por eso su RLS no se fuerza al
- *   dueño: `api_llaves` (autenticación) y `api_entregas` (el despachador de webhooks). El rol de la aplicación
- *   sigue sujeto a la política; solo funciones `SECURITY DEFINER` acotadas leen sin tenant.
+ * - Algunas tablas se leen antes de saber el tenant o para todos los tenants, por eso su RLS no se fuerza al
+ *   dueño. El rol de la aplicación sigue sujeto a la política; solo funciones `SECURITY DEFINER` acotadas leen
+ *   sin tenant. `api_webhooks_tenants` solo guarda los identificadores necesarios para recorrer los webhooks.
  * - La bitácora es de solo inserción (disparador) y el rol no tiene DELETE en ninguna tabla.
  */
 import type pg from 'pg';
 import { AlmacenPostgres, esTransaccionPostgres, politicasRLS } from '@factura-hn/postgres';
 import { EMISOR_DEMO } from 'factura-hn/demo';
 
-export const VERSION_ESQUEMA_API = 10;
+export const VERSION_ESQUEMA_API = 14;
+
+/**
+ * Deshace la migración de idempotencia por punto. Solo es segura si no hay claves con `punto <> ''`: el `DELETE`
+ * las descarta porque la clave primaria anterior no puede representar dos puntos con la misma clave. Con claves
+ * reales, expórtalas o espera a que caduquen antes de ejecutarlo.
+ */
+export const DESHACER_IDEMPOTENCIA_POR_PUNTO = `
+ALTER TABLE api_idempotencia DROP CONSTRAINT IF EXISTS api_idempotencia_pkey;
+DELETE FROM api_idempotencia WHERE punto <> '';
+ALTER TABLE api_idempotencia DROP COLUMN IF EXISTS punto;
+ALTER TABLE api_idempotencia ADD PRIMARY KEY (tenant, clave);
+`;
 export const ROL_POR_DEFECTO = 'fhn_app';
 
 export const TABLAS_API_FORZADAS = ['api_tenants', 'api_emisores', 'api_idempotencia', 'api_webhooks', 'api_uso', 'api_bitacora'] as const;
-export const TABLAS_API_SIN_FORZAR = ['api_llaves', 'api_entregas', 'api_demo_entornos'] as const;
+export const TABLAS_API_SIN_FORZAR = ['api_llaves', 'api_entregas', 'api_demo_entornos', 'api_webhooks_tenants'] as const;
 
 /**
  * Marca de la v9: el comentario de `fhn_api_tenants_con_pendientes()`, que desde la v9 omite los tenants inactivos.
  * La función ya existía; su cuerpo nuevo no se nota en los privilegios, así que `exigirEsquemaApi` busca la marca.
  */
 export const MARCA_PENDIENTES_V9 = 'factura-hn api v9: solo tenants activos';
+const MARCA_SECRETOS_V13 = 'factura-hn api v13: ambos secretos de todos los tenants';
 
 export const ESQUEMA_API = `
 CREATE TABLE IF NOT EXISTS api_tenants (
@@ -75,13 +88,30 @@ CREATE TABLE IF NOT EXISTS api_emisores (
 
 CREATE TABLE IF NOT EXISTS api_idempotencia (
   tenant text NOT NULL,
+  punto text NOT NULL DEFAULT '',
   clave text NOT NULL,
   huella text NOT NULL,
   codigo integer NOT NULL,
   respuesta jsonb NOT NULL,
   creada timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (tenant, clave)
+  PRIMARY KEY (tenant, punto, clave)
 );
+-- v10: una llave de caja acota su idempotencia a su punto. Las claves existentes quedan con punto '' (ámbito del
+-- tenant, como antes y como las llaves admin). La clave primaria cambia para que dos cajas puedan usar la misma
+-- clave sin pisarse. Deshacer: ver DESHACER_IDEMPOTENCIA_POR_PUNTO.
+ALTER TABLE api_idempotencia ADD COLUMN IF NOT EXISTS punto text NOT NULL DEFAULT '';
+DO $idem$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conrelid = 'api_idempotencia'::regclass
+       AND contype = 'p'
+       AND conname = 'api_idempotencia_pkey'
+       AND pg_get_constraintdef(oid) NOT LIKE '%punto%'
+  ) THEN
+    ALTER TABLE api_idempotencia DROP CONSTRAINT api_idempotencia_pkey;
+    ALTER TABLE api_idempotencia ADD PRIMARY KEY (tenant, punto, clave);
+  END IF;
+END $idem$;
 
 -- v6: lo que falta compactar (el mantenimiento de cada hora no recorre las filas ya compactadas).
 CREATE INDEX IF NOT EXISTS api_idempotencia_por_compactar ON api_idempotencia (tenant, creada) WHERE respuesta ? 'documento';
@@ -100,6 +130,44 @@ CREATE INDEX IF NOT EXISTS api_webhooks_tenant ON api_webhooks (tenant);
 -- secreto anterior (dos v1). El mantenimiento borra el secreto anterior cuando la gracia termina.
 ALTER TABLE api_webhooks ADD COLUMN IF NOT EXISTS secreto_anterior text;
 ALTER TABLE api_webhooks ADD COLUMN IF NOT EXISTS anterior_hasta timestamptz;
+-- v13: el dueño enumera identificadores sin mirar secretos ni saltar el RLS de los webhooks en operación.
+CREATE TABLE IF NOT EXISTS api_webhooks_tenants (
+  tenant text PRIMARY KEY REFERENCES api_tenants(tenant) ON DELETE CASCADE
+);
+-- El DDL ya bloquea api_webhooks hasta el COMMIT. Solo en esta migración se quita FORCE al dueño para
+-- encontrar todas las filas históricas. Las políticas de la migración restauran FORCE antes del COMMIT.
+ALTER TABLE api_webhooks NO FORCE ROW LEVEL SECURITY;
+INSERT INTO api_webhooks_tenants (tenant) SELECT DISTINCT tenant FROM api_webhooks ON CONFLICT DO NOTHING;
+ALTER TABLE api_webhooks ADD COLUMN IF NOT EXISTS desactivado timestamptz;
+-- Si la fecha histórica es desconocida se da el plazo completo desde la migración.
+UPDATE api_webhooks SET desactivado = statement_timestamp() WHERE NOT activo AND desactivado IS NULL;
+ALTER TABLE api_webhooks FORCE ROW LEVEL SECURITY;
+
+-- v14: índice privado de identificadores para revisar el modo local, incluso si un tenant no tiene llaves.
+-- El dueño no siempre tiene BYPASSRLS. El ALTER bloquea api_tenants hasta el COMMIT; FORCE solo se quita
+-- dentro de la migración, para registrar también los tenants preexistentes.
+CREATE TABLE IF NOT EXISTS api_tenants_indice (
+  tenant text PRIMARY KEY REFERENCES api_tenants(tenant) ON UPDATE CASCADE ON DELETE CASCADE
+);
+REVOKE ALL ON api_tenants_indice FROM PUBLIC;
+ALTER TABLE api_tenants NO FORCE ROW LEVEL SECURITY;
+INSERT INTO api_tenants_indice (tenant) SELECT tenant FROM api_tenants ON CONFLICT DO NOTHING;
+ALTER TABLE api_tenants FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION fhn_api_webhook_desactivado() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.activo THEN
+    NEW.desactivado := NULL;
+  ELSIF TG_OP = 'INSERT' OR OLD.activo THEN
+    NEW.desactivado := statement_timestamp();
+  ELSE
+    NEW.desactivado := OLD.desactivado;
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS fhn_api_webhook_desactivado ON api_webhooks;
+CREATE TRIGGER fhn_api_webhook_desactivado BEFORE INSERT OR UPDATE OF activo ON api_webhooks
+  FOR EACH ROW EXECUTE FUNCTION fhn_api_webhook_desactivado();
 
 CREATE TABLE IF NOT EXISTS api_entregas (
   id bigserial PRIMARY KEY,
@@ -122,6 +190,9 @@ CREATE INDEX IF NOT EXISTS api_entregas_pendientes ON api_entregas (tenant, prox
 ALTER TABLE api_entregas ADD COLUMN IF NOT EXISTS entrega uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE;
 -- v8: las entregas de un webhook, de la más reciente a la más antigua (GET /v1/webhooks/{id}/entregas).
 CREATE INDEX IF NOT EXISTS api_entregas_por_webhook ON api_entregas (webhook_id, creada DESC, entrega DESC);
+-- v13: el arrendamiento se separa de la fecha del siguiente intento. Al actualizar, para los workers viejos
+-- antes de migrar: no es posible distinguir sus arrendamientos del calendario histórico guardado en proximo.
+ALTER TABLE api_entregas ADD COLUMN IF NOT EXISTS arrendada_hasta timestamptz;
 
 CREATE TABLE IF NOT EXISTS api_uso (
   tenant text NOT NULL,
@@ -139,6 +210,11 @@ CREATE TABLE IF NOT EXISTS api_bitacora (
   detalle jsonb NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE INDEX IF NOT EXISTS api_bitacora_tenant ON api_bitacora (tenant, id);
+-- Los cursores de auditoría no deben exponer la secuencia global de la base.
+ALTER TABLE api_bitacora ADD COLUMN IF NOT EXISTS id_publico uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE fhn_eventos ADD COLUMN IF NOT EXISTS id_publico uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX IF NOT EXISTS api_bitacora_id_publico ON api_bitacora (tenant, id_publico);
+CREATE UNIQUE INDEX IF NOT EXISTS fhn_eventos_id_publico ON fhn_eventos (tenant, id_publico);
 -- v3: persona que operó (p. ej. el cajero), si la solicitud la indica.
 ALTER TABLE api_bitacora ADD COLUMN IF NOT EXISTS operador text CHECK (operador IS NULL OR length(operador) BETWEEN 1 AND 80);
 
@@ -182,6 +258,15 @@ CREATE TABLE IF NOT EXISTS api_demo_entornos (
 );
 CREATE INDEX IF NOT EXISTS api_demo_entornos_expira ON api_demo_entornos (expira);
 CREATE INDEX IF NOT EXISTS api_demo_entornos_origen ON api_demo_entornos (origen, creado);
+-- v13: solo la llave histórica del conector de un entorno público se migra. Un nombre igual en otro tenant
+-- no cambia sus permisos. Solo se reclasifican filas al agregar la columna.
+DO $mcp$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'api_llaves'::regclass AND attname = 'solo_mcp' AND NOT attisdropped) THEN
+    ALTER TABLE api_llaves ADD COLUMN solo_mcp boolean NOT NULL DEFAULT false;
+    UPDATE api_llaves l SET solo_mcp = true
+     WHERE l.nombre = 'MCP remoto (demo)' AND EXISTS (SELECT 1 FROM api_demo_entornos e WHERE e.tenant = l.tenant);
+  END IF;
+END $mcp$;
 -- Interruptor global de la demostración: una sola fila, que cambia el dueño con la consola (demo pausar).
 CREATE TABLE IF NOT EXISTS api_demo_control (
   id boolean PRIMARY KEY DEFAULT true CHECK (id),
@@ -210,16 +295,68 @@ DROP TRIGGER IF EXISTS fhn_api_bitacora_inmutable ON api_bitacora;
 CREATE TRIGGER fhn_api_bitacora_inmutable BEFORE UPDATE OR DELETE ON api_bitacora
   FOR EACH ROW EXECUTE FUNCTION fhn_api_solo_insertar();
 
--- v3 cambia las columnas que devuelve (id y nombre de la llave) y v8 agrega el modo del tenant: hay que reemplazarla.
+-- Cambia las columnas que devuelve: hay que reemplazarla (v13: solo_mcp).
 DROP FUNCTION IF EXISTS fhn_api_autenticar(text);
 DO $do$ BEGIN
+EXECUTE format($f$
+CREATE OR REPLACE FUNCTION fhn_api_registrar_tenant() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp AS $$
+BEGIN
+  INSERT INTO api_tenants_indice (tenant) VALUES (NEW.tenant) ON CONFLICT DO NOTHING;
+  RETURN NEW;
+END
+$$$f$, current_schema());
+-- El índice no se concede a la API. Solo este sondeo de lectura puede comprobar la instalación completa,
+-- y devuelve indicadores, nunca nombres, llaves ni otros datos de los tenants.
+EXECUTE format($f$
+CREATE OR REPLACE FUNCTION fhn_api_estado_local()
+RETURNS TABLE (ajenos boolean, local_preparado boolean, local_sin_llave_admin boolean, hay_demo boolean)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp AS $$
+DECLARE
+  v_previo text := current_setting('factura_hn.tenant', true);
+  v_tenant text;
+BEGIN
+  ajenos := false;
+  FOR v_tenant IN
+    SELECT tenant FROM (SELECT tenant FROM api_tenants_indice UNION SELECT tenant FROM api_llaves) AS candidatos
+    WHERE tenant NOT IN ('local', 'demo')
+  LOOP
+    -- api_tenants conserva FORCE RLS, incluso para el dueño de la función.
+    PERFORM set_config('factura_hn.tenant', v_tenant, true);
+    IF NOT EXISTS (SELECT 1 FROM api_tenants WHERE tenant = v_tenant AND NOT activo)
+       OR EXISTS (SELECT 1 FROM api_llaves WHERE tenant = v_tenant AND revocada IS NULL) THEN
+      ajenos := true;
+      EXIT;
+    END IF;
+  END LOOP;
+  PERFORM set_config('factura_hn.tenant', 'local', true);
+  local_preparado := EXISTS (SELECT 1 FROM api_tenants WHERE tenant = 'local' AND activo AND modo = 'produccion');
+  local_sin_llave_admin := NOT EXISTS (
+    SELECT 1 FROM api_llaves WHERE tenant = 'local' AND rol = 'admin' AND revocada IS NULL
+  );
+  PERFORM set_config('factura_hn.tenant', 'demo', true);
+  hay_demo := EXISTS (SELECT 1 FROM api_tenants WHERE tenant = 'demo');
+  PERFORM set_config('factura_hn.tenant', coalesce(v_previo, ''), true);
+  RETURN NEXT;
+END
+$$$f$, current_schema());
+EXECUTE format($f$
+CREATE OR REPLACE FUNCTION fhn_api_registrar_tenant_webhook() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM api_webhooks_tenants WHERE tenant = NEW.tenant) THEN
+    INSERT INTO api_webhooks_tenants (tenant) VALUES (NEW.tenant) ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NEW;
+END
+$$$f$, current_schema());
 EXECUTE format($f$
 -- v6: api_tenants fuerza RLS también al dueño; si el dueño no es superusuario (un Postgres administrado), el
 -- JOIN sin tenant no veía ninguna fila y ninguna llave autenticaba. Se busca la llave (api_llaves no fuerza RLS
 -- al dueño), se fija su tenant solo para leer api_tenants y se devuelve el valor anterior. Si algo falla, el
 -- error aborta la transacción (o la subtransacción) de quien llama, y con ella se deshace el set_config.
 CREATE OR REPLACE FUNCTION fhn_api_autenticar(p_prefijo text)
-RETURNS TABLE (tenant text, hash bytea, rol text, establecimiento text, punto_emision text, limite_mensual integer, id uuid, nombre text, modo text)
+RETURNS TABLE (tenant text, hash bytea, rol text, establecimiento text, punto_emision text, limite_mensual integer, id uuid, nombre text, modo text, solo_mcp boolean)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
@@ -236,7 +373,7 @@ BEGIN
   PERFORM set_config('factura_hn.tenant', coalesce(v_previo, ''), true);
   IF v_activo IS NOT TRUE THEN RETURN; END IF;
   RETURN QUERY SELECT v_llave.tenant, v_llave.hash, v_llave.rol, v_llave.establecimiento, v_llave.punto_emision,
-    v_limite, v_llave.id, v_llave.nombre, v_modo;
+    v_limite, v_llave.id, v_llave.nombre, v_modo, v_llave.solo_mcp;
 END
 $$$f$, current_schema());
 
@@ -269,7 +406,9 @@ DECLARE
   v_tenant text;
   v_activo boolean;
 BEGIN
-  FOR v_tenant IN SELECT DISTINCT e.tenant FROM api_entregas e WHERE e.estado = 'PENDIENTE' AND e.proximo <= now() LOOP
+  FOR v_tenant IN SELECT DISTINCT e.tenant FROM api_entregas e
+    WHERE e.estado = 'PENDIENTE' AND e.proximo <= now()
+      AND (e.arrendada_hasta IS NULL OR e.arrendada_hasta <= now()) LOOP
     PERFORM set_config('factura_hn.tenant', v_tenant, true);
     SELECT t.activo INTO v_activo FROM api_tenants t WHERE t.tenant = v_tenant;
     IF v_activo IS TRUE THEN RETURN NEXT v_tenant; END IF;
@@ -286,8 +425,8 @@ $$$f$, current_schema());
 -- clave (evento:cai) es la que impide avisar dos veces. Las PENDIENTE no se tocan. v8: las de webhook.prueba
 -- se borran como las de documento.* (su clave es única por prueba) y el secreto anterior de una rotación se
 -- borra cuando termina su gracia.
--- api_idempotencia fuerza RLS también al dueño: se recorre tenant por tenant. Todo tenant con claves tiene
--- llaves (sin una no se emite y las llaves no se borran) y api_llaves no fuerza RLS al dueño.
+-- api_idempotencia y api_webhooks fuerzan RLS también al dueño: se recorren sus tenants. Los de webhooks
+-- se registran en api_webhooks_tenants aunque no tengan llaves ni entregas.
 -- factura_hn.tenant se guarda al entrar y se devuelve al salir: no queda fijado en la transacción de quien
 -- llama. Si algo falla, el error aborta la transacción (o la subtransacción) de quien llama y con ella se
 -- deshace el set_config. Sin cláusula SET en la función: en PostgreSQL 15+ fijar un parámetro propio en
@@ -300,10 +439,15 @@ DECLARE
   v_previo text := current_setting('factura_hn.tenant', true);
   v_limite timestamptz := now() - make_interval(days => greatest(coalesce(p_dias, 0), 7));
   v_tenant text;
+  v_webhook uuid;
   v_n bigint;
 BEGIN
   compactadas := 0;
-  FOR v_tenant IN SELECT tenant FROM api_llaves UNION SELECT tenant FROM api_idempotencia LOOP
+  entregas_borradas := 0;
+  FOR v_tenant IN
+    SELECT tenant FROM api_llaves UNION SELECT tenant FROM api_idempotencia UNION SELECT tenant FROM api_webhooks_tenants
+    ORDER BY tenant
+  LOOP
     PERFORM set_config('factura_hn.tenant', v_tenant, true);
     UPDATE api_idempotencia SET respuesta = jsonb_build_object('numero', respuesta->'documento'->>'numero')
      WHERE tenant = v_tenant AND creada < v_limite AND respuesta ? 'documento';
@@ -311,14 +455,44 @@ BEGIN
     compactadas := compactadas + v_n;
     UPDATE api_webhooks SET secreto_anterior = NULL, anterior_hasta = NULL
      WHERE tenant = v_tenant AND anterior_hasta IS NOT NULL AND anterior_hasta <= now();
+    -- Impide que cambie el estado o se encolen más entregas mientras se borra el webhook.
+    FOR v_webhook IN
+      SELECT id FROM api_webhooks WHERE tenant = v_tenant AND NOT activo AND desactivado < v_limite ORDER BY id FOR UPDATE
+    LOOP
+      DELETE FROM api_entregas WHERE tenant = v_tenant AND webhook_id = v_webhook;
+      GET DIAGNOSTICS v_n = ROW_COUNT;
+      entregas_borradas := entregas_borradas + v_n;
+      DELETE FROM api_webhooks WHERE tenant = v_tenant AND id = v_webhook;
+    END LOOP;
   END LOOP;
   PERFORM set_config('factura_hn.tenant', coalesce(v_previo, ''), true);
   DELETE FROM api_entregas
    WHERE estado IN ('ENTREGADA', 'FALLIDA') AND creada < v_limite AND (evento LIKE 'documento.%%' OR evento = 'webhook.prueba');
-  GET DIAGNOSTICS entregas_borradas = ROW_COUNT;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  entregas_borradas := entregas_borradas + v_n;
   UPDATE api_entregas SET cuerpo = '{}'::jsonb
    WHERE estado IN ('ENTREGADA', 'FALLIDA') AND creada < v_limite AND evento LIKE 'autorizacion.%%' AND cuerpo <> '{}'::jsonb;
   RETURN NEXT;
+END
+$$$f$, current_schema());
+-- v13: el LOGIN solo recibe un booleano. Se revisan ambas columnas con RLS y se restaura el tenant al salir.
+EXECUTE format($f$
+CREATE OR REPLACE FUNCTION fhn_api_hay_secretos_planos()
+RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp AS $$
+DECLARE
+  v_previo text := current_setting('factura_hn.tenant', true);
+  v_tenant text;
+  v_hay boolean := false;
+BEGIN
+  FOR v_tenant IN SELECT tenant FROM api_webhooks_tenants LOOP
+    PERFORM set_config('factura_hn.tenant', v_tenant, true);
+    SELECT EXISTS (SELECT 1 FROM api_webhooks WHERE tenant = v_tenant
+                   AND (secreto LIKE 'plano:%%' OR secreto_anterior LIKE 'plano:%%')) INTO v_hay;
+    EXIT WHEN v_hay;
+  END LOOP;
+  PERFORM set_config('factura_hn.tenant', coalesce(v_previo, ''), true);
+  RETURN v_hay;
 END
 $$$f$, current_schema());
 -- v8: modo del tenant de una autorización, para el disparador de fhn_autorizaciones. null si el tenant no es de
@@ -364,12 +538,12 @@ BEGIN
     RETURN;
   END IF;
   SELECT count(*), min(e.creado) INTO v_n, v_libre FROM api_demo_entornos e
-   WHERE e.origen = p_origen AND e.creado > p_creado - interval '1 day' AND e.creado <= p_creado;
+   WHERE e.origen = p_origen AND e.creado > p_creado - interval '1 day';
   IF v_n >= p_max_por_origen THEN
     RETURN QUERY SELECT 'por_origen'::text, least(86400, greatest(1, ceil(extract(epoch FROM (v_libre + interval '1 day' - p_creado)))))::integer;
     RETURN;
   END IF;
-  SELECT count(*), min(e.expira) INTO v_n, v_libre FROM api_demo_entornos e WHERE e.expira > p_creado AND e.creado <= p_creado;
+  SELECT count(*), min(e.expira) INTO v_n, v_libre FROM api_demo_entornos e WHERE e.expira > p_creado;
   IF v_n >= p_max_activos THEN
     RETURN QUERY SELECT 'global'::text, least(604800, greatest(60, ceil(extract(epoch FROM (v_libre - p_creado)))))::integer;
     RETURN;
@@ -399,7 +573,8 @@ DECLARE
   v_ahora timestamptz := least(p_ahora, now());
 BEGIN
   FOR v_tenant IN SELECT e.tenant FROM api_demo_entornos e WHERE e.expira <= v_ahora ORDER BY e.expira
-                   LIMIT greatest(coalesce(p_maximo, 0), 0) FOR UPDATE SKIP LOCKED LOOP
+                    LIMIT greatest(coalesce(p_maximo, 0), 0) FOR UPDATE SKIP LOCKED LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended('fhn-api-demo-life:' || v_tenant, 0));
     PERFORM set_config('factura_hn.tenant', v_tenant, true);
     SELECT t.modo INTO v_modo FROM api_tenants t WHERE t.tenant = v_tenant;
     IF v_modo IS DISTINCT FROM 'prueba' THEN
@@ -446,6 +621,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp A
          coalesce((SELECT pausado FROM api_demo_control WHERE id), false)
 $$$f$, current_schema());
 END $do$;
+DROP TRIGGER IF EXISTS fhn_api_registrar_tenant ON api_tenants;
+CREATE TRIGGER fhn_api_registrar_tenant AFTER INSERT ON api_tenants
+  FOR EACH ROW EXECUTE FUNCTION fhn_api_registrar_tenant();
+DROP TRIGGER IF EXISTS fhn_api_registrar_tenant_webhook ON api_webhooks;
+CREATE TRIGGER fhn_api_registrar_tenant_webhook AFTER INSERT OR UPDATE OF tenant ON api_webhooks
+  FOR EACH ROW EXECUTE FUNCTION fhn_api_registrar_tenant_webhook();
 
 -- v8: el modo del tenant decide qué CAI se registran, por cualquier camino (la API o el SDK sobre la base de la
 -- API): un tenant de prueba solo CAI ficticios (AUTORIZACION_REAL_EN_DEMO) y uno de producción ninguno
@@ -478,6 +659,11 @@ REVOKE ALL ON FUNCTION fhn_api_marcar_uso(text, bytea) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fhn_api_crear_entorno_demo(text, text, timestamptz, timestamptz, text, integer, integer, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fhn_api_purgar_demo(timestamptz, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fhn_api_demo_resumen(timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fhn_api_registrar_tenant() FROM PUBLIC;
+REVOKE ALL ON FUNCTION fhn_api_estado_local() FROM PUBLIC;
+REVOKE ALL ON FUNCTION fhn_api_registrar_tenant_webhook() FROM PUBLIC;
+REVOKE ALL ON FUNCTION fhn_api_hay_secretos_planos() FROM PUBLIC;
+COMMENT ON FUNCTION fhn_api_hay_secretos_planos() IS '${MARCA_SECRETOS_V13}';
 -- En un Postgres administrado (Supabase), los privilegios por defecto dan EXECUTE de las funciones nuevas a sus roles
 -- de la API de datos: se quitan también, si existen. Solo el rol de la aplicación las ejecuta.
 DO $do$
@@ -489,7 +675,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_rol) THEN
       FOREACH v_fn IN ARRAY ARRAY[
         'fhn_api_crear_entorno_demo(text, text, timestamptz, timestamptz, text, integer, integer, integer)',
-        'fhn_api_purgar_demo(timestamptz, integer)', 'fhn_api_demo_resumen(timestamptz)', 'fhn_api_modo_tenant(text)',
+        'fhn_api_purgar_demo(timestamptz, integer)', 'fhn_api_demo_resumen(timestamptz)', 'fhn_api_hay_secretos_planos()', 'fhn_api_modo_tenant(text)',
         'fhn_api_mantenimiento(integer)', 'fhn_api_autenticar(text)', 'fhn_api_prefijo_registrado(text)',
         'fhn_api_tenants_con_pendientes()', 'fhn_api_marcar_uso(text, bytea)'] LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I', v_fn, v_rol);
@@ -558,6 +744,8 @@ export function permisosApi(rol: string): string {
   if (!ROL.test(rol)) throw new Error(`Nombre de rol inválido: ${rol}`);
   return `
 GRANT SELECT ON api_tenants TO ${rol};
+REVOKE ALL ON api_tenants_indice FROM ${rol};
+REVOKE EXECUTE ON FUNCTION fhn_api_estado_local(), fhn_api_registrar_tenant() FROM ${rol};
 GRANT SELECT, INSERT ON api_llaves TO ${rol};
 GRANT UPDATE (revocada) ON api_llaves TO ${rol};
 GRANT SELECT, INSERT, UPDATE ON api_emisores TO ${rol};
@@ -565,12 +753,13 @@ GRANT SELECT, INSERT ON api_idempotencia TO ${rol};
 GRANT SELECT, INSERT ON api_webhooks TO ${rol};
 GRANT UPDATE (activo, secreto, secreto_anterior, anterior_hasta) ON api_webhooks TO ${rol};
 GRANT SELECT, INSERT ON api_entregas TO ${rol};
-GRANT UPDATE (estado, intentos, proximo, ultimo_codigo, ultimo_error) ON api_entregas TO ${rol};
+GRANT UPDATE (estado, intentos, proximo, arrendada_hasta, ultimo_codigo, ultimo_error) ON api_entregas TO ${rol};
 GRANT SELECT, INSERT, UPDATE ON api_uso TO ${rol};
 GRANT SELECT, INSERT ON api_bitacora TO ${rol};
 GRANT USAGE ON SEQUENCE api_entregas_id_seq, api_bitacora_id_seq TO ${rol};
 GRANT SELECT ON api_demo_entornos, api_demo_control TO ${rol};
 GRANT EXECUTE ON FUNCTION fhn_api_crear_entorno_demo(text, text, timestamptz, timestamptz, text, integer, integer, integer), fhn_api_purgar_demo(timestamptz, integer), fhn_api_demo_resumen(timestamptz) TO ${rol};
+GRANT EXECUTE ON FUNCTION fhn_api_hay_secretos_planos() TO ${rol};
 GRANT EXECUTE ON FUNCTION fhn_api_autenticar(text), fhn_api_modo_tenant(text), fhn_api_prefijo_registrado(text), fhn_api_tenants_con_pendientes(), fhn_api_marcar_uso(text, bytea), fhn_api_mantenimiento(integer) TO ${rol};`;
 }
 
@@ -619,6 +808,13 @@ export async function migrarApi(pool: pg.Pool, rol = ROL_POR_DEFECTO, opciones: 
     }
     // Fuera de la clave de versión: el rol LOGIN puede cambiar sin que cambie el esquema.
     if (sqlLogin) await c.query(sqlLogin);
+    // El rol LOGIN es NOINHERIT y la API lo usa sin SET ROLE para las comprobaciones de arranque.
+    if (sqlLogin && opciones.login) {
+      await c.query(`DO $$ BEGIN EXECUTE format('GRANT USAGE ON SCHEMA %I TO ${opciones.login}', current_schema()); END $$;
+                     REVOKE ALL ON api_tenants_indice FROM ${opciones.login};
+                     REVOKE EXECUTE ON FUNCTION fhn_api_registrar_tenant() FROM ${opciones.login};
+                     GRANT EXECUTE ON FUNCTION fhn_api_hay_secretos_planos(), fhn_api_estado_local() TO ${opciones.login}`);
+    }
     // También fuera: los privilegios por defecto de un Postgres administrado pueden haber dado las tablas a otros roles.
     await c.query(sinRolesApiDeDatos(rol, opciones.login));
     await c.query('COMMIT');
@@ -637,6 +833,12 @@ export const MARCA_ESQUEMA_API = 'fhn_api_prefijo_registrado(text)';
 export const MARCA_COLUMNA_API = { tabla: 'api_webhooks', columna: 'anterior_hasta' } as const;
 export const MARCA_MODO_API = 'api_tenants.modo';
 
+/** Comprueba el estado persistido antes de servir una API o iniciar un worker con cofre cifrado. */
+export async function exigirSecretosWebhookCifrados(pool: pg.Pool): Promise<void> {
+  const { rows } = await pool.query<{ hay: boolean }>('SELECT fhn_api_hay_secretos_planos() AS hay');
+  if (rows[0]?.hay !== false) throw new Error('No se pudo comprobar que todos los secretos de webhook estén cifrados (plano:).');
+}
+
 /**
  * Falla con un mensaje claro si la base tiene el esquema de la API en una versión anterior a la del código.
  * Corre con la conexión de la API (no hace falta ser dueño de las tablas). Sin esto, una base sin migrar
@@ -649,16 +851,41 @@ export async function exigirEsquemaApi(pool: pg.Pool, rol = ROL_POR_DEFECTO, con
         AND CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($3) AND attname = $4 AND NOT attisdropped)
                  THEN has_column_privilege($2, to_regclass($3), $4, 'UPDATE') ELSE false END
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('api_tenants') AND attname = 'modo' AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('api_idempotencia') AND attname = 'punto' AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('api_llaves') AND attname = 'solo_mcp'
+                    AND atttypid = 'boolean'::regtype AND attnotnull AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('api_bitacora') AND attname = 'id_publico' AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('fhn_eventos') AND attname = 'id_publico' AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('api_webhooks') AND attname = 'desactivado'
+                    AND atttypid = 'timestamptz'::regtype AND NOT attnotnull AND NOT attisdropped)
+        AND CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('api_entregas') AND attname = 'arrendada_hasta'
+                              AND atttypid = 'timestamptz'::regtype AND NOT attnotnull AND NOT attisdropped)
+                 THEN has_column_privilege($2, to_regclass('api_entregas'), 'arrendada_hasta', 'UPDATE') ELSE false END
+        AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('fhn_documentos')
+                     AND conname = 'fhn_documentos_estado_json' AND contype = 'c' AND convalidated)
+        AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('fhn_documentos')
+                     AND tgname = 'fhn_documentos_solo_anular' AND tgfoid = to_regprocedure('fhn_solo_anular()')
+                     AND tgtype = 23 AND tgenabled IN ('O', 'A')) -- por fila, BEFORE INSERT OR UPDATE
+        AND to_regclass('api_webhooks_tenants') IS NOT NULL
+        AND to_regclass('api_tenants_indice') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_trigger
+                     WHERE tgrelid = to_regclass('api_tenants') AND tgname = 'fhn_api_registrar_tenant'
+                       AND tgfoid = to_regprocedure('fhn_api_registrar_tenant()') AND tgenabled IN ('O', 'A'))
         AND coalesce(obj_description(to_regprocedure('fhn_api_tenants_con_pendientes()'), 'pg_proc'), '') = $5
-        AND coalesce(has_function_privilege($2, to_regprocedure('fhn_api_purgar_demo(timestamptz,integer)'), 'EXECUTE'), false) AS ok`,
-    [MARCA_ESQUEMA_API, rol, MARCA_COLUMNA_API.tabla, MARCA_COLUMNA_API.columna, MARCA_PENDIENTES_V9],
+        AND coalesce(has_function_privilege($2, to_regprocedure('fhn_api_purgar_demo(timestamptz,integer)'), 'EXECUTE'), false)
+        AND coalesce(obj_description(to_regprocedure('fhn_api_hay_secretos_planos()'), 'pg_proc'), '') = $6
+        AND coalesce(has_function_privilege($2, to_regprocedure('fhn_api_hay_secretos_planos()'), 'EXECUTE'), false)
+        AND coalesce(has_function_privilege(current_user, to_regprocedure('fhn_api_hay_secretos_planos()'), 'EXECUTE'), false) AS ok`,
+    [MARCA_ESQUEMA_API, rol, MARCA_COLUMNA_API.tabla, MARCA_COLUMNA_API.columna, MARCA_PENDIENTES_V9, MARCA_SECRETOS_V13],
   );
   if (r.rows[0]?.ok) return;
   throw new Error(
     `La base tiene el esquema de la API en una versión anterior a la ${VERSION_ESQUEMA_API} que necesita este código ` +
-      `(falta ${MARCA_ESQUEMA_API}, ${MARCA_COLUMNA_API.tabla}.${MARCA_COLUMNA_API.columna}, ${MARCA_MODO_API} o la v9 de ` +
-      `fhn_api_tenants_con_pendientes(), las funciones de la demostración (v10), o el rol de ` +
-      'la API no puede usarlas). Migra antes de arrancar: arranca con ' +
+      `(falta ${MARCA_ESQUEMA_API}, ${MARCA_COLUMNA_API.tabla}.${MARCA_COLUMNA_API.columna}, ${MARCA_MODO_API}, ` +
+      'api_idempotencia.punto, la v9 de fhn_api_tenants_con_pendientes(), las funciones de la demostración (v10), ' +
+      'la retención/sondeo de webhooks, api_entregas.arrendada_hasta o api_llaves.solo_mcp (v13), el índice de tenants (v14), ' +
+      'la protección de estado/anulación del almacén fiscal (Postgres v5), o el rol de la API o su LOGIN no tiene permiso). ' +
+      'Migra antes de arrancar: arranca con ' +
       `FHN_MIGRAR_URL (conexión del dueño de las tablas; la API migra al arrancar) o corre «${consola} migrar» ` +
       'con FHN_MIGRAR_URL o DATABASE_URL del dueño. Ver docs/autoalojamiento.md.',
   );

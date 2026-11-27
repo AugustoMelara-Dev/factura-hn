@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, expect, it, describe } from 'vitest';
 import { crearApp } from '../src/app';
 import { crearTenant } from '../src/operador';
-import { cerrarPool, cliente, crearCaja, DESPUES_DEL_LIMITE, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
+import { cerrarPool, cliente, cofrePrueba, crearCaja, DESPUES_DEL_LIMITE, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
 
 const conBase = describe.skipIf(!URL_PG);
 afterAll(cerrarPool);
@@ -68,7 +68,7 @@ conBase('GET /v1/sesion', () => {
     const p = await poolPrueba();
     const tenant = nombreTenant();
     const { llaveAdmin } = await crearTenant(p, { tenant, nombre: tenant });
-    const app = crearApp({ pool: p, modo: 'alojado', rol: ROL, registrar: () => undefined });
+    const app = crearApp({ pool: p, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined });
     const admin = cliente(app, llaveAdmin);
     const s = await sesionDe(admin);
     expect(s).toMatchObject({ tenant, modo: 'alojado', demo: false, emisor: { registrado: false, rtn: null }, puntos: [], puedeEmitir: false });
