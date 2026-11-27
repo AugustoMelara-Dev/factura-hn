@@ -31,8 +31,10 @@ Qué muestra (`src/pos.ts`):
   guarda con `alEmitir`, en la misma transacción que el documento: un reintento devuelve la misma factura y una
   venta rechazada no consume número.
 - **Cola de salida.** Lo emitido y lo anulado (`alAnular`) entra a `pos_salida` en la misma transacción.
-  `sincronizar(enviar)` lo manda en orden cuando vuelve la conexión (`POS_SINCRONIZAR_URL`) y para en el
-  primer fallo.
+  Cada evento conserva la instantánea del documento que corresponde a su estado: los reintentos llevan el
+  mismo `id` y contenido, aunque la factura se anule mientras está pendiente. Las bases anteriores se
+  actualizan al arrancar y sus filas pendientes reconstruyen la instantánea del evento antes del primer
+  envío con esta versión. Se preservan los ids y las marcas de entrega. El receptor debe deduplicar por `id`.
 - **Estado del CAI** con las alertas de vencimiento y de fin de rango (Arts. 59 y 62).
 - **Anulación** (Art. 41): `POST /api/documentos/{numero}/anular`.
 
@@ -41,3 +43,8 @@ página abierta en el navegador no pueda emitir ni anular, acepta solo `Host` 12
 puerto, `Origin` propio y POST con `application/json`. Una clave reutilizada con otra venta da
 `CLAVE_VENTA_USADA` (no devuelve el ticket anterior). Para varias cajas
 en red usa la API (`docs/api.md`).
+
+Configura `POS_SINCRONIZAR_URL` con la URL HTTPS directa de la oficina central. El POS envía en orden y
+deja pendientes las entregas desde el primer fallo, incluidas las redirecciones. Para probar un receptor
+local sin TLS, configura `POS_SINCRONIZAR_HTTP_PRUEBA=1` y usa una URL `http://127.0.0.1` o `http://[::1]`
+con el puerto del receptor: la excepción solo permite enviar documentos de prueba.
