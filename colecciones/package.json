@@ -9,6 +9,6 @@
     "bruno": "cd bruno && bru run primera-factura --env demo"
   },
   "devDependencies": {
-    "@usebruno/cli": "4.3.0"
+    "@usebruno/cli": "4.4.0"
   }
 }
