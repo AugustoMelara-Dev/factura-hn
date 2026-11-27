@@ -5,7 +5,10 @@
  *   npx factura-hn demo     emite una factura de prueba y escribe factura-demo.html
  *   npx factura-hn init     crea emitir.mjs y emisor.json en el directorio actual
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync, type BigIntStats,
+} from 'node:fs';
 import { join } from 'node:path';
 import { crearFacturadorDemo, LEYENDA_PRUEBA } from './demo';
 import { esErrorValidacion } from './documento';
@@ -32,7 +35,7 @@ Comandos:
                     ticket y escribe factura-demo.html en este directorio (si ya existe,
                     factura-demo-2.html, y así: nunca sobrescribe).
   init, iniciar     Crea emitir.mjs (un ejemplo que emite y guarda factura.html) y emisor.json (datos
-                    ficticios del negocio) en este directorio. No sobrescribe nada salvo con --forzar.
+                    ficticios del negocio) en este directorio. Solo --forzar reemplaza archivos regulares.
   ayuda, --help     Muestra esta ayuda.
   version           Muestra la versión.
 
@@ -55,7 +58,7 @@ const EMISOR_PLANTILLA = {
 
 const EMITIR_MJS = `// Emite una factura DE PRUEBA con factura-hn y la guarda en factura.html.
 // Ejecuta: node emitir.mjs
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { AlmacenFiscalMemoria, crearFacturador, formatearMonto, renderizarHTML, renderizarTexto } from 'factura-hn';
 import { autorizacionDemo } from 'factura-hn/demo';
 
@@ -86,19 +89,36 @@ const factura = await facturador.emitir({
 });
 
 // No sobrescribe: si factura.html ya existe, usa factura-2.html, factura-3.html…
-let archivo = 'factura.html';
-for (let n = 2; existsSync(archivo); n++) archivo = \`factura-\${n}.html\`;
-writeFileSync(archivo, renderizarHTML(factura));
+const html = renderizarHTML(factura);
+let archivo;
+for (let n = 1; ; n++) {
+  archivo = n === 1 ? 'factura.html' : \`factura-\${n}.html\`;
+  if (lstatSync(archivo, { throwIfNoEntry: false })) continue;
+  try {
+    writeFileSync(archivo, html, { flag: 'wx' });
+    break;
+  } catch (e) {
+    if (e.code !== 'EEXIST' && e.code !== 'EISDIR') throw e;
+  }
+}
 console.log(renderizarTexto(factura));
 console.log(\`\${factura.nombreDocumento} \${factura.numero} por L \${formatearMonto(factura.totales.total)}: abre \${archivo} en el navegador.\`);
 console.log('El almacén es en memoria: cada vez que corres este archivo la numeración empieza otra vez en 00000001.');
 `;
 
-/** `base.html` en `dir`, o `base-2.html`, `base-3.html`… si ya existe: nunca sobrescribe. */
-function rutaLibre(dir: string, base: string): string {
-  let ruta = join(dir, `${base}.html`);
-  for (let n = 2; existsSync(ruta); n++) ruta = join(dir, `${base}-${n}.html`);
-  return ruta;
+/** Crea un HTML sin abrir ni seguir destinos existentes, incluso enlaces rotos. */
+function escribirHTMLNuevo(dir: string, contenido: string): string {
+  for (let n = 1; ; n++) {
+    const ruta = join(dir, n === 1 ? 'factura-demo.html' : `factura-demo-${n}.html`);
+    if (estadoArchivo(ruta)) continue;
+    try {
+      writeFileSync(ruta, contenido, { flag: 'wx' });
+      return ruta;
+    } catch (e) {
+      const codigo = (e as NodeJS.ErrnoException).code;
+      if (codigo !== 'EEXIST' && codigo !== 'EISDIR') throw e;
+    }
+  }
 }
 
 async function demo(dir: string): Promise<void> {
@@ -110,8 +130,7 @@ async function demo(dir: string): Promise<void> {
       { descripcion: 'Pan dulce', cantidad: '3', precioUnitario: '23.00' },
     ],
   });
-  const ruta = rutaLibre(dir, 'factura-demo');
-  writeFileSync(ruta, renderizarHTML(factura));
+  const ruta = escribirHTMLNuevo(dir, renderizarHTML(factura));
   console.log(renderizarTexto(factura));
   console.log(`Emitida la ${factura.nombreDocumento} de prueba ${factura.numero} por L ${formatearMonto(factura.totales.total)}.`);
   console.log(`Se escribió ${ruta}: ábrelo en el navegador para verla o imprimirla.`);
@@ -124,17 +143,124 @@ Siguientes pasos:
      (@factura-hn/sqlite o @factura-hn/postgres). Guía: ${GUIA}`);
 }
 
+const estadoArchivo = (ruta: string) => lstatSync(ruta, { bigint: true, throwIfNoEntry: false });
+
+function mismoArchivo(actual: BigIntStats | undefined, esperado: BigIntStats): actual is BigIntStats {
+  return actual !== undefined && actual.dev === esperado.dev && actual.ino === esperado.ino;
+}
+
+function verificarOriginal(ruta: string, actual: BigIntStats | undefined, anterior: BigIntStats): void {
+  if (!mismoArchivo(actual, anterior) || actual.size !== anterior.size || actual.mtimeNs !== anterior.mtimeNs) {
+    throw new Error(`Cambió ${ruta} durante init.`);
+  }
+}
+
+function guardarRespaldo(ruta: string, respaldo: string, anterior: BigIntStats): void {
+  // Comprueba el archivo abierto sin truncarlo y respeta sus permisos de escritura.
+  const fd = openSync(ruta, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    verificarOriginal(ruta, fstatSync(fd, { bigint: true }), anterior);
+    writeFileSync(respaldo, readFileSync(fd), { flag: 'wx', mode: 0o600 });
+    chmodSync(respaldo, Number(anterior.mode & 0o777n));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function init(dir: string, forzar: boolean): number {
-  const archivos: Array<[string, string]> = [
+  const carpeta = realpathSync(dir);
+  const reserva = join(carpeta, '.factura-hn-init.lock');
+  try {
+    mkdirSync(reserva, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    console.error(`Ya existe ${reserva}. Si otra inicialización está en curso, espera a que termine. ` +
+      'Si quedó tras una interrupción, revisa las plantillas y los respaldos antes de retirar la reserva vacía.');
+    return 1;
+  }
+  try {
+    return escribirPlantillas(carpeta, forzar);
+  } finally {
+    rmdirSync(reserva);
+  }
+}
+
+function escribirPlantillas(dir: string, forzar: boolean): number {
+  const plantillas: Array<[string, string]> = [
     ['emitir.mjs', EMITIR_MJS],
     ['emisor.json', JSON.stringify(EMISOR_PLANTILLA, null, 2) + '\n'],
   ];
-  const existentes = archivos.filter(([nombre]) => existsSync(join(dir, nombre))).map(([nombre]) => nombre);
+  const archivos = plantillas.map(([nombre, contenido]) => {
+    const ruta = join(dir, nombre);
+    return { nombre, contenido, ruta, anterior: estadoArchivo(ruta) };
+  });
+  const existentes = archivos.filter((a) => a.anterior !== undefined);
   if (existentes.length && !forzar) {
-    console.error(`Ya ${existentes.length > 1 ? 'existen' : 'existe'} ${existentes.join(' y ')} en ${dir}: no se tocó nada. Para reemplazarlos, usa: npx factura-hn init --forzar`);
+    console.error(`Ya ${existentes.length > 1 ? 'existen' : 'existe'} ${existentes.map((a) => a.nombre).join(' y ')} en ${dir}: no se tocó nada. Para reemplazarlos, usa: npx factura-hn init --forzar`);
     return 1;
   }
-  for (const [nombre, contenido] of archivos) writeFileSync(join(dir, nombre), contenido);
+  const irregular = existentes.find((a) => !a.anterior?.isFile());
+  if (irregular) {
+    console.error(`No se reemplaza ${irregular.nombre}: no es un archivo regular. No se tocó nada.`);
+    return 1;
+  }
+
+  // Prepara todas las sustituciones antes de publicar. Renombrar evita truncar enlaces duros.
+  // Como el sistema no publica ambos nombres juntos, conserva respaldos hasta completar los dos.
+  const temporal = existentes.length ? mkdtempSync(join(dir, '.factura-hn-init-')) : undefined;
+  const publicar: Array<{ ruta: string; anterior: BigIntStats; nuevo: string; respaldo: string }> = [];
+  const publicados: Array<{ ruta: string; nuevo: BigIntStats; respaldo?: string }> = [];
+  let conservarRespaldo = false;
+  try {
+    for (const { nombre, contenido, ruta, anterior } of existentes) {
+      if (!temporal || !anterior) continue;
+      const nuevo = join(temporal, nombre);
+      const respaldo = join(temporal, `${nombre}.original`);
+      guardarRespaldo(ruta, respaldo, anterior);
+      writeFileSync(nuevo, contenido, { flag: 'wx' });
+      chmodSync(nuevo, Number(anterior.mode & 0o777n));
+      publicar.push({ ruta, anterior, nuevo, respaldo });
+    }
+    for (const { ruta, anterior, contenido } of archivos) {
+      if (anterior) continue;
+      const fd = openSync(ruta, 'wx');
+      try {
+        publicados.push({ ruta, nuevo: fstatSync(fd, { bigint: true }) });
+        writeFileSync(fd, contenido);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    for (const { ruta, anterior, nuevo, respaldo } of publicar) {
+      verificarOriginal(ruta, estadoArchivo(ruta), anterior);
+      const estadoNuevo = lstatSync(nuevo, { bigint: true });
+      renameSync(nuevo, ruta);
+      publicados.push({ ruta, nuevo: estadoNuevo, respaldo });
+    }
+  } catch (e) {
+    for (const { ruta, nuevo, respaldo } of publicados.reverse()) {
+      try {
+        if (!mismoArchivo(estadoArchivo(ruta), nuevo)) {
+          throw new Error(`Cambió ${ruta} durante init.`);
+        }
+        if (respaldo) renameSync(respaldo, ruta);
+        else unlinkSync(ruta);
+      } catch (error) {
+        conservarRespaldo ||= respaldo !== undefined;
+        console.error(`No se pudo revertir ${ruta}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    if (conservarRespaldo) console.error(`Se conservaron los respaldos en ${temporal}.`);
+    throw e;
+  } finally {
+    if (temporal && !conservarRespaldo) {
+      try {
+        rmSync(temporal, { recursive: true, force: true });
+      } catch (error) {
+        console.error(`No se pudo limpiar ${temporal}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+  }
   console.log(`Se crearon emitir.mjs y emisor.json en ${dir}.
 
 Siguientes pasos:

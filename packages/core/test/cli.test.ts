@@ -4,9 +4,10 @@
  * nunca corre contra un `dist` viejo.
  */
 import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LEYENDA_PRUEBA } from '../src/modo';
 
@@ -131,6 +132,111 @@ describe('npx factura-hn', () => {
     expect(r.codigo).toBe(1);
     expect(r.error).toContain('Ya existe emitir.mjs en');
     expect(existsSync(join(p, 'emisor.json'))).toBe(false);
+  });
+
+  it('init --forzar conserva los archivos previos si el otro destino no es un archivo regular', () => {
+    const p = join(dir, 'destino-directorio');
+    mkdirSync(join(p, 'emisor.json'), { recursive: true });
+    writeFileSync(join(p, 'emitir.mjs'), '// edición local\n');
+    const r = correr(['init', '--forzar'], p);
+    expect(r.codigo).toBe(1);
+    expect(r.error).toContain('No se reemplaza emisor.json');
+    expect(readFileSync(join(p, 'emitir.mjs'), 'utf8')).toBe('// edición local\n');
+    expect(readdirSync(p).sort()).toEqual(['emisor.json', 'emitir.mjs'].sort());
+  });
+
+  it('dos CLI cooperantes: la segunda no inicializa hasta que la primera libera la reserva', () => {
+    const p = mkdtempSync(join(dir, 'inicializaciones-'));
+    const observar = join(dir, 'observar-reserva.mjs');
+    writeFileSync(observar, `
+      import assert from 'node:assert/strict';
+      import { spawnSync } from 'node:child_process';
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { basename } from 'node:path';
+      const mkdir = fs.mkdirSync;
+      fs.mkdirSync = (ruta, opciones) => {
+        const resultado = mkdir(ruta, opciones);
+        if (basename(ruta) === '.factura-hn-init.lock') {
+          const segunda = spawnSync(process.execPath, [process.argv[1], 'iniciar', '--forzar'], {
+            encoding: 'utf8', timeout: 5000,
+          });
+          assert.equal(segunda.status, 1);
+          assert.match(segunda.stderr, /otra inicialización/);
+          assert.deepEqual(fs.readdirSync('.'), ['.factura-hn-init.lock']);
+          console.log('Segunda CLI respetó la reserva');
+        }
+        return resultado;
+      };
+      syncBuiltinESMExports();
+    `);
+    const primera = spawnSync(process.execPath, ['--import', pathToFileURL(observar).href, CLI, 'init'], {
+      cwd: p, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(primera.status, primera.stderr).toBe(0);
+    expect(primera.stdout).toContain('Segunda CLI respetó la reserva');
+    expect(readdirSync(p).sort()).toEqual(['emisor.json', 'emitir.mjs']);
+    expect(correr(['iniciar', '--forzar'], p).codigo).toBe(0);
+  });
+
+  it('init --forzar reemplaza el nombre de un archivo regular sin truncar otro enlace al mismo archivo', () => {
+    const p = join(dir, 'destino-enlace-duro');
+    mkdirSync(p);
+    const original = join(dir, 'emisor-original.json');
+    writeFileSync(original, '{"mio":true}\n');
+    linkSync(original, join(p, 'emisor.json'));
+    expect(correr(['init', '--forzar'], p).codigo).toBe(0);
+    expect(readFileSync(join(p, 'emisor.json'), 'utf8')).toContain('"rtn"');
+    expect(readFileSync(original, 'utf8')).toBe('{"mio":true}\n');
+  });
+
+  it('init --forzar restaura el primer archivo si falla la publicación del segundo', () => {
+    const p = join(dir, 'fallo-al-publicar');
+    mkdirSync(p);
+    writeFileSync(join(p, 'emitir.mjs'), '// edición local\n');
+    writeFileSync(join(p, 'emisor.json'), '{"mio":true}\n');
+    const fallo = join(p, 'fallo.mjs');
+    writeFileSync(fallo, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const rename = fs.renameSync;
+      fs.renameSync = (origen, destino) => {
+        if (destino.endsWith('emisor.json')) throw new Error('Fallo de publicación simulado');
+        rename(origen, destino);
+      };
+      syncBuiltinESMExports();
+    `);
+    const r = spawnSync(process.execPath, ['--import', pathToFileURL(fallo).href, CLI, 'init', '--forzar'], {
+      cwd: p, encoding: 'utf8', timeout: 60_000,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Fallo de publicación simulado');
+    expect(readFileSync(join(p, 'emitir.mjs'), 'utf8')).toBe('// edición local\n');
+    expect(readFileSync(join(p, 'emisor.json'), 'utf8')).toBe('{"mio":true}\n');
+    expect(readdirSync(p).sort()).toEqual(['emisor.json', 'emitir.mjs', 'fallo.mjs'].sort());
+  });
+
+  it('un enlace sin destino cuenta como colisión tanto al inicializar como en la demo', () => {
+    const p = join(dir, 'destino-enlace-roto');
+    mkdirSync(p);
+    const destino = join(dir, 'sin-crear');
+    // Las uniones de directorio de Windows no exigen el privilegio de crear symlinks de archivo.
+    const tipo = process.platform === 'win32' ? 'junction' : 'file';
+    symlinkSync(destino, join(p, 'emisor.json'), tipo);
+    symlinkSync(destino, join(p, 'factura-demo.html'), tipo);
+
+    expect(correr(['init'], p).error).toContain('Ya existe emisor.json');
+    const forzado = correr(['init', '--forzar'], p);
+    expect(forzado.codigo).toBe(1);
+    expect(forzado.error).toContain('No se reemplaza emisor.json');
+    expect(existsSync(join(p, 'emitir.mjs'))).toBe(false);
+
+    const demo = correr(['demo'], p);
+    expect(demo.codigo).toBe(0);
+    expect(readFileSync(join(p, 'factura-demo-2.html'), 'utf8')).toContain(LEYENDA_PRUEBA);
+    expect(lstatSync(join(p, 'factura-demo.html')).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(p, 'emisor.json')).isSymbolicLink()).toBe(true);
+    expect(existsSync(destino)).toBe(false);
   });
 
   it('una opción desconocida (o una errata) da error y código 1, sin escribir nada', () => {
