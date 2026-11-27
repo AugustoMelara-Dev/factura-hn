@@ -31,4 +31,8 @@ No incluyas datos reales de contribuyentes.
 
 - La configuración de tu propio servidor (TLS, contraseñas de la base, respaldos): ver
   `docs/autoalojamiento.md`.
+- Un dueño de la base o DBA con acceso de escritura: `fhn_eventos` y `api_bitacora` son de solo agregar para el
+  rol de la aplicación (sin `UPDATE` ni `DELETE`, con disparadores), pero el dueño de las tablas puede desactivar
+  esos disparadores o editar filas. Si el DBA está en tu modelo de amenaza, replica la bitácora a un destino
+  WORM o verifica una cadena de hashes fuera de la base.
 - Interpretaciones fiscales: abre un issue con la plantilla «Regla fiscal».

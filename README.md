@@ -135,11 +135,11 @@ proyecto usa `src/`, crea los archivos en `src/lib` y `src/app`.
 3. Crea `app/factura/route.ts`:
 
    ```ts
-   // app/factura/route.ts: cada visita emite la siguiente factura de prueba y la devuelve como HTML.
+   // app/factura/route.ts: cada POST emite la siguiente factura de prueba y la devuelve como HTML.
    import { renderizarHTML } from 'factura-hn';
    import { facturador } from '@/lib/facturador';
 
-   export async function GET() {
+   export async function POST() {
      const caja = await facturador;
      // Sin `cliente`, el documento va a CONSUMIDOR FINAL.
      const factura = await caja.emitir({
@@ -150,9 +150,9 @@ proyecto usa `src/`, crea los archivos en `src/lib` y `src/app`.
    }
    ```
 
-4. `npm run dev` y abre <http://localhost:3000/factura>. Verás la factura `000-001-01-00000001` con la misma
+4. Ejecuta `npm run dev`, luego `curl -X POST http://localhost:3000/factura -o factura.html` y abre `factura.html`. Verás la factura `000-001-01-00000001` con la misma
    venta del SDK: 2 × L 115.00, subtotal L 200.00, ISV L 30.00 y total L 230.00, con la leyenda
-   «DOCUMENTO DE PRUEBA — SIN VALOR FISCAL». Cada recarga emite el número siguiente. El almacén es de memoria:
+   «DOCUMENTO DE PRUEBA — SIN VALOR FISCAL». Cada POST emite el número siguiente. El almacén es de memoria:
    la numeración vuelve a empezar al reiniciar el servidor.
 
 Para facturar de verdad, el mismo `lib/facturador.ts` pasa a usar tu emisor, Postgres y tu CAI: ver
@@ -199,7 +199,9 @@ export const caja = crearFacturador({ almacen, emisor, establecimiento: '000', p
 // con los datos de la resolución del SAR.
 ```
 
-En `app/factura/route.ts` (o en tu server action), usa `caja.emitir(venta)` en lugar de `(await facturador).emitir(venta)`.
+Para emitir en producción, crea una acción o ruta `POST` que autentique al operador, compruebe su permiso sobre
+la venta y cargue del servidor los artículos y precios antes de llamar a `caja.emitir(venta)`. Restringe también
+la consulta y reimpresión al usuario autorizado. Mantén la ruta de prueba separada de las credenciales reales.
 
 ## El SDK paso a paso
 
