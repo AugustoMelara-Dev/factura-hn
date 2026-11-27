@@ -40,5 +40,20 @@ describe('claves de idempotencia en SQLite', () => {
     expect(rs.filter((r) => !r.repetido)).toHaveLength(1);
     expect((db.prepare('SELECT count(*) AS n FROM fhn_documentos').get() as { n: number }).n).toBe(2);
     await expect(nuevo().emitir({ lineas: [{ descripcion: 'otra', cantidad: 1, precioUnitario: '1.00' }] }, 'clave-1')).rejects.toMatchObject({ codigo: 'IDEMPOTENCIA_CONFLICTO' });
+
+    // Simula el registro de un servidor anterior a la clave por punto. Su venta sigue siendo un reintento en 001.
+    db.exec("INSERT INTO mcp_claves SELECT clave, numero, huella FROM mcp_claves_por_punto WHERE clave = 'clave-1'");
+    db.exec("DELETE FROM mcp_claves_por_punto WHERE clave = 'clave-1'");
+    const heredada = await nuevo().emitir(venta, 'clave-1');
+    expect([heredada.documento.numero, heredada.repetido]).toEqual([a.documento.numero, true]);
+
+    await registrarAutorizacion(almacen, {
+      cai: 'A1B2C3-D4E5F6-A1B2C3-D4E5F6-A1B2C3-02', tipoDocumento: '01', establecimiento: '000', puntoEmision: '002',
+      rangoInicial: 1, rangoFinal: 50, fechaLimiteEmision: '2027-10-31',
+    });
+    const puntoDos = new BackendLocal({ db, emisor: EMISOR, establecimiento: '0', puntoEmision: '2', reloj });
+    const mismoCodigo = await puntoDos.emitir(venta, 'clave-1');
+    expect([mismoCodigo.documento.numero, mismoCodigo.repetido]).toEqual(['000-002-01-00000001', false]);
+    expect((await puntoDos.emitir(venta, 'clave-1')).repetido).toBe(true);
   });
 });

@@ -8,6 +8,7 @@
  *   FHN_API_URL=http://127.0.0.1:8787 FHN_LLAVE=fhn_… factura-hn-mcp
  * Opcional en ambos modos: FHN_OPERADOR=«nombre», la persona que opera, para la bitácora, y
  * FHN_MCP_PERMITIR_DESTRUCTIVAS=1 para anular y registrar CAI con un cliente que no ofrece elicitación.
+ * FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION=1 hace lo mismo para emitir facturas y notas de crédito.
  *
  * Con comando: `init` (o `iniciar`), `registrar-cai`, `http` (el MCP remoto, ver `http.ts`) y `ayuda` (ver `comandos.ts`).
  */
@@ -27,7 +28,7 @@ function backendDesdeEntorno(env: NodeJS.ProcessEnv): { backend: Backend; descri
       backend: new BackendApi({
         url: env.FHN_API_URL, llave: env.FHN_LLAVE, establecimiento: env.FHN_ESTABLECIMIENTO, puntoEmision: env.FHN_PUNTO, operador: env.FHN_OPERADOR || undefined,
       }),
-      descripcion: `modo API (${env.FHN_API_URL})`,
+      descripcion: 'modo API',
     };
   }
   if (env.FHN_SQLITE) {
@@ -76,15 +77,14 @@ try {
   const r = await ejecutarComando(process.argv.slice(2), { cwd: process.cwd(), env: process.env });
   if (r === 'servidor') {
     const { backend, descripcion } = backendDesdeEntorno(process.env);
-    // Anular y registrar CAI piden confirmación al usuario por elicitación; sin ella en el cliente, se niegan salvo
-    // con FHN_MCP_PERMITIR_DESTRUCTIVAS=1 (ver el README).
     const permitirDestructivas = process.env.FHN_MCP_PERMITIR_DESTRUCTIVAS === '1';
-    await crearServidorMCP(backend, { permitirDestructivas }).connect(new StdioServerTransport());
+    const permitirEmisionesSinConfirmacion = process.env.FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION === '1';
+    await crearServidorMCP(backend, { permitirDestructivas, permitirEmisionesSinConfirmacion }).connect(new StdioServerTransport());
     await orientar(backend, descripcion);
   } else if (r === 'http') {
     const opciones = opcionesMcpHttpDesdeEntorno(process.env);
     const { cerrar } = await servirMcpHttp(opciones);
-    console.error(`factura-hn MCP remoto: escucha en ${opciones.host}:${opciones.puerto}, rutas /mcp/<token> y /mcp; API en ${opciones.urlApi}.`);
+    console.error(`factura-hn MCP remoto: escucha en el puerto ${opciones.puerto}.`);
     const salir = () => void cerrar().finally(() => process.exit(0));
     process.once('SIGTERM', salir);
     process.once('SIGINT', salir);

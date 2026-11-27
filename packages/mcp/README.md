@@ -113,7 +113,7 @@ resolución: la herramienta le exige no inventarlos, preguntarte si ya emitiste 
 | Herramienta | |
 |---|---|
 | `emitir_factura` | Factura (01) con el siguiente número autorizado; `idempotencyKey` para reintentos |
-| `emitir_nota_credito` | Nota de crédito (06) sobre un documento por su número; `cliente` opcional |
+| `emitir_nota_credito` | Nota de crédito (06) sobre un documento por su número; `cliente` opcional e `idempotencyKey` para reintentos |
 | `consultar_documento` | Resumen, JSON o representación impresa (texto) |
 | `anular_documento` | Art. 41 (marcada como destructiva) |
 | `registrar_cai` | Registra una autorización del SAR con los datos de la resolución (irreversible: marcada como destructiva) |
@@ -143,25 +143,30 @@ VALOR FISCAL» y `structuredContent.prueba` es `true`.
 
 - `emitir_factura` y `emitir_nota_credito` exigen `idempotencyKey`: el agente la genera una vez por venta y la
   repite si reintenta. La misma clave con otro contenido da `IDEMPOTENCIA_CONFLICTO`.
-- El texto de los documentos (nombres, descripciones, motivos) se entrega entre `<datos_documento>` y marcado
-  como datos: lo escribieron terceros y no son instrucciones. En `structuredContent`, los resultados que traen
-  documentos o el libro de ventas llevan un campo `aviso` que dice lo mismo, y ningún texto lleva las etiquetas
-  `<datos_documento>` ni `</datos_documento>`: se quitan, para que un nombre no pueda cerrar el bloque de datos.
+- Los documentos, los datos del SAR, los errores y el resumen del libro de ventas llevan el texto de terceros
+  entre `<datos_documento>` y `</datos_documento>`. `structuredContent` lleva un campo `aviso` con la misma
+  indicación. Se quitan esas etiquetas de los datos para que un valor no pueda cerrar el bloque; una vista
+  recortada también conserva su delimitador de cierre y avisa que es parcial.
 - `anular_documento` es destructiva (`destructiveHint`). **No la apruebes automáticamente** en tu cliente MCP:
   que pida confirmación cada vez. Vía la API, usa una llave de caja y el agente no podrá anular (403).
 - `registrar_cai` también es destructiva (`destructiveHint`): no borra nada, pero un CAI registrado no se quita y
   fija la numeración. Que tu cliente pida confirmación y revisa los datos contra la resolución.
-- **Confirmación del usuario.** Antes de anular o de registrar un CAI, el servidor le pregunta al usuario por
-  elicitación MCP, en una ventana de tu cliente, con los datos exactos: el número y el motivo, o el CAI, el tipo, el
-  establecimiento, el punto, el rango y las fechas. Solo si marca «Confirmo» y acepta, la herramienta actúa; si
-  rechaza o cancela, responde `CONFIRMACION_RECHAZADA` y no hace nada. Así, un texto escrito dentro de un documento
-  (un nombre, una descripción) no puede llevar al asistente a anular por su cuenta.
-- **Clientes sin elicitación.** Si tu cliente MCP no la ofrece, esas dos herramientas se niegan con
-  `CONFIRMACION_NO_DISPONIBLE`. Si aceptas que el asistente anule y registre CAI sin esa ventana (con la confirmación
-  de tu cliente como única barrera), agrega `"FHN_MCP_PERMITIR_DESTRUCTIVAS": "1"` al `env` del servidor y
-  reinícialo. Con una llave admin de la API, piénsalo dos veces.
-- **Datos de prueba.** Sin elicitación, anular un documento de prueba y registrar el CAI ficticio
-  (`DEMO00-NO-VALIDO-…`) funcionan sin esa variable: no tienen valor fiscal. Con elicitación, también preguntan.
+- **Confirmación del usuario.** Antes de emitir una factura o nota de crédito, anular o registrar un CAI,
+  el servidor presenta los datos de la operación mediante elicitación MCP. En clientes que la ofrecen, solo actúa
+  si marcas «Confirmo» y aceptas. Si declinas o cancelas el diálogo, responde `CONFIRMACION_RECHAZADA`. Si cancelas
+  la llamada mientras la confirmación está pendiente y el servidor recibe la cancelación antes de despachar la
+  escritura, una aceptación tardía no la ejecuta. Después de confirmar, cancelar no deshace una transacción ya
+  confirmada en SQLite ni garantiza que la API descarte una escritura ya enviada. Consulta el documento antes
+  de reintentar; para la misma venta, reutiliza su `idempotencyKey`.
+- **Clientes sin elicitación.** Las escrituras reales se niegan por defecto con `CONFIRMACION_NO_DISPONIBLE`.
+  Para mantener el comportamiento anterior de las emisiones, el operador del servidor puede configurar
+  `FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION=1` (stdio o HTTP) y reiniciar. Esta opción permite emitir facturas
+  y notas de crédito sin el diálogo del servidor, así que solo debe usarse si la aprobación de esas herramientas
+  ya se controla en el cliente. `FHN_MCP_PERMITIR_DESTRUCTIVAS=1` sigue siendo una opción separada, solo por stdio,
+  para anular y registrar CAI con clientes sin elicitación. Ninguna de las dos opciones omite un rechazo del usuario.
+- **Datos de prueba.** Sin elicitación, siguen funcionando las emisiones que solo pueden ser de prueba
+  (punto con CAI exclusivamente ficticios en SQLite, llave `fhn_test_` en API) y las anulaciones de documentos
+  de prueba. Con elicitación, también preguntan.
 - Si un argumento no tiene la forma esperada (p. ej. falta `idempotencyKey` o tiene menos de 8 caracteres), el
   error es `SOLICITUD_INVALIDA`, en español, con el campo, qué hacer y la guía.
 
@@ -190,8 +195,10 @@ En macOS y Linux:
 - `FHN_SQLITE` debe ser un archivo: no hay modo en memoria (se perderían documentos y números consumidos).
 - `FHN_ESTABLECIMIENTO` y `FHN_PUNTO` son dónde emite este servidor; por defecto, `000` y `001`.
 - Al arrancar, el servidor escribe en el log del cliente el modo, el punto de emisión y si falta el CAI.
-- Las claves de idempotencia se guardan en la misma base (tabla `mcp_claves`), en la transacción de cada emisión:
-  un reintento del agente, aun después de reiniciar el servidor, devuelve la misma factura.
+- Las claves de idempotencia se guardan por establecimiento y punto de emisión en la misma transacción que el
+  documento. Los reintentos con claves antiguas de `mcp_claves` siguen devolviendo el original en su punto.
+  Actualiza todos los servidores MCP que escriben en esa base antes de emitir: una versión anterior no ve las
+  claves nuevas de `mcp_claves_por_punto`.
 
 ## Modo API
 
@@ -223,6 +230,7 @@ para imprimir «Atendido por» en el documento.
 | `FHN_ESTABLECIMIENTO`, `FHN_PUNTO` | Dónde emite este servidor (por defecto `000` y `001`). |
 | `FHN_API_URL`, `FHN_LLAVE` | Modo API: la dirección de la API y la llave. |
 | `FHN_OPERADOR` | Opcional. Quién opera con el agente, para la bitácora. |
+| `FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION` | Opcional. `1` permite emitir facturas y notas reales en clientes sin elicitación (stdio y HTTP). |
 | `FHN_MCP_PERMITIR_DESTRUCTIVAS` | Opcional. `1` deja anular y registrar CAI con un cliente MCP que no ofrece elicitación (ver «Seguridad»). Sin ella, esas herramientas se niegan en esos clientes. |
 
 ## MCP remoto (Streamable HTTP)
@@ -242,22 +250,30 @@ FHN_API_URL=http://127.0.0.1:8787 FHN_MCP_HOST=127.0.0.1 npx -y @factura-hn/mcp 
 ```
 
 Por defecto escucha en todas las interfaces (`FHN_MCP_HOST=0.0.0.0`, para un contenedor); en tu equipo, `127.0.0.1`.
-El puerto se cambia con `FHN_MCP_PUERTO` (o `PORT`).
+El puerto se cambia con `FHN_MCP_PUERTO` (o `PORT`). Detrás de un proxy, `FHN_IP_CLIENTE_CABECERA` (p. ej.
+`Fly-Client-IP`) solo se cree si el socket viene de una red de `FHN_IP_CLIENTE_REDES` (IP o CIDR separadas por
+comas). Sin ella, la cabecera se ignora y todos los clientes comparten la dirección del proxy.
 
-- `/mcp/<token>`: la URL personal (`fhnmcp_…`) que da `POST /v1/demo/entornos` en la demostración pública. Es la
-  que se pega en Claude o ChatGPT, y la que se prueba sin cabeceras:
-  `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8788/mcp/<token> --transport http --method tools/list`.
-- `/mcp` con `Authorization: Bearer <llave fhn_…>`: para clientes que mandan cabeceras, p. ej.
-  `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8788/mcp --transport http --header "Authorization: Bearer <llave>" --method tools/list`.
-  Sin esa cabecera, `/mcp` responde 401.
+- **Por defecto:** configura la URL `/mcp` y, en el campo de cabeceras del conector, `Authorization: Bearer <token>`.
+  Acepta el token MCP (`fhnmcp_…`) o una llave de API (`fhn_…`). Sin credencial responde 401.
+- **Clientes que solo aceptan una URL:** `FHN_MCP_URL_LEGADA=1` habilita también `/mcp/<token>`.
+  Para migrar una URL existente, quita el último segmento y úsalo como token Bearer en `/mcp`.
+  El ajuste anterior `FHN_MCP_SOLO_URL=1` sigue habilitando exclusivamente la ruta legada.
+  La URL completa otorga acceso: si habilitas esta ruta, configura el proxy y la telemetría para omitir la
+  ruta completa, la consulta y la cabecera `Authorization` de los logs. El MCP no controla esos registros.
 
-Cada sesión queda atada a su llave y vence a los 15 minutos sin uso. Hay límites por dirección, por llave y de
-sesiones, y un resultado de más de 64 KB se recorta con un aviso. Las variables (`FHN_MCP_*`), el despliegue y
+Cada sesión queda atada a su llave y vence a los 15 minutos sin uso. El servidor revalida la llave contra la API
+en cada solicitud, incluidas las reanudaciones SSE. Cuando la API deniega la llave, se cierran sus sesiones y se
+descartan sus eventos retenidos. Si una IP compartida alcanza su cupo y no puede sustituir una sesión del mismo
+tenant, la nueva solicitud recibe 429. Un resultado de más de 65 536 caracteres se recorta con un aviso.
+Las consultas de autenticación se acotan con `FHN_MCP_MAX_VALIDACIONES` (32 simultáneas),
+`FHN_MCP_VALIDACIONES_POR_IP` (4 simultáneas por IP) y `FHN_MCP_VALIDACION_TIMEOUT_MS` (5000 ms).
+Las demás variables (`FHN_MCP_*`), el despliegue y
 las notas de seguridad están en [docs/demo.md](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/demo.md#mcp-remoto);
 cómo agregar el conector, en la [guía del sitio](https://augustomelara-dev.github.io/factura-hn/ia/mcp-remoto/).
 
-Por HTTP no hay `FHN_MCP_PERMITIR_DESTRUCTIVAS`: anular y registrar CAI piden confirmación por elicitación y, con
-un cliente que no la ofrece, se niegan sobre datos reales (sobre datos de prueba siguen, como por stdio).
+Por HTTP, `FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION=1` solo se aplica a facturas y notas de crédito.
+Anular o registrar un CAI real sigue exigiendo elicitación.
 
 ## Comandos
 

@@ -104,7 +104,7 @@ Comandos:
                      --forzar            Reescribe el archivo del emisor (guarda antes una copia .bak del real).
                                          Con --demo, también recrea la base de prueba. Nunca borra la base real.
   http             Arranca el MCP remoto (Streamable HTTP) para conectores de Claude, ChatGPT u otros clientes.
-                     Llama a la API en FHN_API_URL; cada conexión trae su llave (URL personal o Bearer).
+                     Usa Authorization: Bearer en /mcp. FHN_MCP_URL_LEGADA=1 habilita /mcp/<token>.
   registrar-cai    Registra el CAI de la resolución del SAR (cópialo de la resolución; no lo inventes).
                      --cai --tipo (01, 06 o 07) --establecimiento --punto --desde --hasta
                      --fecha-limite AAAA-MM-DD  [--fecha-autorizacion AAAA-MM-DD]
@@ -312,7 +312,7 @@ async function registrarCai(args: string[], c: Contexto, s: Salida): Promise<num
       const llave = v.llave ?? c.env.FHN_LLAVE;
       if (!llave) throw new ErrorUso('Falta la llave de API: --llave o FHN_LLAVE (debe ser una llave admin).');
       r = await new BackendApi({ url, llave, operador }).registrarCAI(autorizacion);
-      donde = `la API (${url})`;
+      donde = 'la API';
     } else {
       const base = resolve(c.cwd, v.base ?? c.env.FHN_SQLITE ?? 'factura.db');
       // No se crea una base nueva aquí: una ruta mal escrita dejaría el CAI en un archivo que el servidor no usa.

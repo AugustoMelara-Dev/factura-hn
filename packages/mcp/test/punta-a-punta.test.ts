@@ -49,7 +49,7 @@ describe('punta a punta: init --demo → bloque mcpServers → «emite una factu
         arguments: { lineas: [{ descripcion: 'Producto de prueba', cantidad: 1, precioUnitario: '100.00' }], idempotencyKey: 'p2p-venta-0001' },
       })) as unknown as { isError?: boolean; content: { text: string }[]; structuredContent: { prueba: boolean; leyenda: string; repetido: boolean; documento: { numero: string; cai: string } } };
       expect(r.isError).toBeFalsy();
-      expect(r.content[0]!.text).toMatch(/^Emitida: Factura 000-001-01-00000001 /);
+      expect(r.content[0]!.text).toMatch(/^Emitida:\n<datos_documento>\n[\s\S]*Factura 000-001-01-00000001 /);
       expect(r.content[0]!.text).toContain('DOCUMENTO DE PRUEBA — SIN VALOR FISCAL');
       expect(r.structuredContent).toMatchObject({ prueba: true, leyenda: 'DOCUMENTO DE PRUEBA — SIN VALOR FISCAL', repetido: false });
       expect(r.structuredContent.documento.cai).toMatch(/^DEMO00-NO-VALIDO-/);

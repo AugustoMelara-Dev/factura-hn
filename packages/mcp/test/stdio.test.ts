@@ -63,7 +63,7 @@ describe('factura-hn-mcp por stdio', () => {
     expect(arrancar('')).toMatch(/Falta FHN_EMISOR/);
   }, 120_000);
 
-  it('arranca con FHN_SQLITE y FHN_EMISOR y emite una factura en la base del equipo', async () => {
+  it('el opt-in de compatibilidad por stdio permite emitir una factura real sin elicitación', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fhn-mcp-'));
     const db = join(dir, 'factura.db');
     const emisor = join(dir, 'emisor.json');
@@ -79,7 +79,7 @@ describe('factura-hn-mcp por stdio', () => {
     const transporte = new StdioClientTransport({
       command: process.execPath,
       args: [join(raiz, 'node_modules', 'tsx', 'dist', 'cli.mjs'), fileURLToPath(new URL('../src/cli.ts', import.meta.url))],
-      env: { ...process.env, FHN_SQLITE: db, FHN_EMISOR: emisor, FHN_PUNTO: '001' } as Record<string, string>,
+      env: { ...process.env, FHN_SQLITE: db, FHN_EMISOR: emisor, FHN_PUNTO: '001', FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION: '1' } as Record<string, string>,
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       stderr: 'pipe',
     });
@@ -87,7 +87,7 @@ describe('factura-hn-mcp por stdio', () => {
     await cliente.connect(transporte);
     try {
       const r = (await cliente.callTool({ name: 'emitir_factura', arguments: { lineas: [{ descripcion: 'Café', cantidad: 1, precioUnitario: '50.00' }], idempotencyKey: 'stdio-venta-1' } })) as { content: { text: string }[] };
-      expect(r.content[0]!.text).toMatch(/^Emitida: Factura 000-001-01-00000001/);
+      expect(r.content[0]!.text).toMatch(/^Emitida:\n<datos_documento>\n[\s\S]*Factura 000-001-01-00000001/);
     } finally {
       await cliente.close();
     }
