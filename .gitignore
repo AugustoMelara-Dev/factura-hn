@@ -26,8 +26,21 @@ clientes/python/generado/
 !clientes/python/requirements.txt
 __pycache__/
 .pytest_cache/
-# La llave del demo para Bruno (FHN_LLAVE=…): no se versiona.
-colecciones/bruno/.env
+# Configuración local, credenciales y respaldos. Las plantillas sin valores reales sí se versionan.
+.env
+.env.*
+!.env.example
+!.env.*.example
+/.npmrc
+/docker-compose.override.*
+/compose.override.*
+*.key
+*.pem
+/prod-ca-2021.crt
+*.dump
+*.pgdump
+/respaldo-*.sql
+*.tgz
 # Clúster desechable de PostgreSQL de las pruebas de resiliencia (scripts/pg-temporal.mjs).
 .pg-temporal/
 # Resultados de la medición de carga (pnpm carga).

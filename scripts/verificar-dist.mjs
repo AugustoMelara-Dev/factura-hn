@@ -9,19 +9,26 @@
 //    ellas `factura-hn/demo` y las exportaciones que la documentación promete.
 // 3. Los ejecutables (`factura-hn`, `factura-hn-mcp`) existen y arrancan.
 // 4. El núcleo compilado emite un documento (también uno de prueba, con la leyenda) y el PDF compilado lo imprime.
+// Con --tarballs=<directorio nuevo>, conserva los .tgz comprobados y su índice de integridad para publicar.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { gunzipSync } from 'node:zlib';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { enlacesRotos } from './enlaces.mjs';
-import { DOCS_PUBLICOS, PUBLICABLES, REPOSITORIO } from './paquetes.mjs';
+import { DOCS_PUBLICOS, guardarTarballs, PUBLICABLES, REPOSITORIO } from './paquetes.mjs';
 import { buscarTerminos } from './terminos-internos.mjs';
 
 const raiz = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(import.meta.url);
+const [opcionTarballs, ...sobrantes] = process.argv.slice(2);
+if (sobrantes.length || (opcionTarballs !== undefined && !/^--tarballs=.+$/.test(opcionTarballs))) {
+  console.error('Uso: node scripts/verificar-dist.mjs [--tarballs=<directorio nuevo>]');
+  process.exit(2);
+}
+const salidaTarballs = opcionTarballs && resolve(opcionTarballs.slice('--tarballs='.length));
 let fallas = 0;
 const fallo = (m) => {
   fallas++;
@@ -72,13 +79,18 @@ ${e.stdout ?? ''}${e.stderr ?? ''}`);
 }
 
 const temporal = mkdtempSync(join(tmpdir(), 'fhn-pack-'));
-try {
+process.on('exit', () => rmSync(temporal, { recursive: true, force: true }));
+function comprobarTarballs() {
+  const comprobados = {};
+  const windows = process.platform === 'win32';
   for (const p of PUBLICABLES) {
     const dir = join(raiz, 'packages', p);
     const j = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     const destino = join(temporal, p);
-    execFileSync('pnpm', ['pack', '--pack-destination', destino], { cwd: dir, stdio: 'pipe', shell: process.platform === 'win32' });
-    const tgz = join(destino, readdirSync(destino).find((f) => f.endsWith('.tgz')));
+    execFileSync('pnpm', ['pack', '--pack-destination', windows ? `"${destino}"` : destino], { cwd: dir, stdio: 'pipe', shell: windows });
+    const nombresTgz = readdirSync(destino).filter((f) => f.endsWith('.tgz'));
+    if (nombresTgz.length !== 1) throw new Error(`${j.name}: pnpm pack debe producir un solo tarball`);
+    const tgz = join(destino, nombresTgz[0]);
     const contenido = leerTgz(tgz);
     const archivos = [...contenido.keys()].map((f) => f.replace(/^package\//, ''));
     const faltan = [...prometidas(j), 'README.md', 'LICENSE', 'CHANGELOG.md', 'package.json'].filter((f) => !archivos.includes(f));
@@ -106,18 +118,28 @@ try {
         if (!rotos.some(([x, y]) => x === doc && y === d)) console.warn(`AVISO ${j.name}: ${doc} ya no tiene «${d}» roto: quítalo de ENLACES_PENDIENTES`);
       }
     }
-    const manifiesto = contenido.get('package/package.json')?.toString('utf8') ?? '';
+    const manifiesto = contenido.get('package/package.json')?.toString('utf8');
+    if (!manifiesto) throw new Error(`${j.name}: no se puede leer package.json dentro del tarball`);
+    const publicado = JSON.parse(manifiesto);
+    const faltanEntradas = prometidas(publicado).filter((f) => !archivos.includes(f));
+    if (faltanEntradas.length) fallo(`${j.name}: el manifiesto del tarball apunta a archivos ausentes: ${faltanEntradas.join(', ')}`);
+    if (publicado.name !== j.name || publicado.version !== j.version) fallo(`${j.name}: nombre o versión incorrectos en el tarball`);
+    if (publicado.repository?.url !== REPOSITORIO || publicado.repository.directory !== `packages/${p}` ||
+      publicado.private || publicado.publishConfig?.access !== 'public' || publicado.publishConfig?.registry) {
+      fallo(`${j.name}: configuración de publicación inesperada en el tarball`);
+    }
     if (manifiesto.includes('workspace:')) fallo(`${j.name}: el package.json publicado conserva «workspace:»`);
     if (j.repository?.url !== REPOSITORIO) fallo(`${j.name}: repository.url debe ser ${REPOSITORIO}`);
     if (j.repository?.directory !== `packages/${p}` || j.publishConfig?.access !== 'public') fallo(`${j.name}: falta repository.directory o publishConfig.access public`);
     if (j.private) fallo(`${j.name}: está marcado private`);
     if (j.exports?.['./package.json'] !== './package.json') fallo(`${j.name}: falta exports["./package.json"]`);
     if (!/^>=\d/.test(j.engines?.node ?? '') || Number(j.engines.node.match(/\d+/)[0]) < 20) fallo(`${j.name}: engines.node debe pedir Node 20 o más (hay ${j.engines?.node})`);
+    comprobados[p] = { archivo: tgz, nombre: j.name, version: j.version };
     if (!fallas) console.log(`ok  ${j.name}@${j.version}: ${archivos.length} archivos en el paquete`);
   }
-} finally {
-  rmSync(temporal, { recursive: true, force: true });
+  return comprobados;
 }
+const comprobados = comprobarTarballs();
 
 // Una sola versión: los seis publicables (grupo `fixed` de changesets), la API (VERSION_API sale de su package.json)
 // y su especificación. `pnpm run version` las sube juntas (scripts/fijar-versiones.mjs).
@@ -215,4 +237,8 @@ const { renderizarPDF } = await import(pathToFileURL(`${raiz}packages/pdf/dist/i
 const pdf = await renderizarPDF(doc);
 if (doc.totales.total !== 115 || pdf.length < 1000) fallo('emisión o PDF desde dist');
 else console.log(`ok  emisión CJS + PDF ESM (${doc.numero}, ${pdf.length} bytes)`);
+if (!fallas && salidaTarballs) {
+  guardarTarballs(raiz, salidaTarballs, comprobados);
+  console.log('ok  tarballs comprobados e índice SHA-256 preparados');
+}
 process.exit(fallas ? 1 : 0);

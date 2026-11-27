@@ -20,6 +20,7 @@ concurrency:
 jobs:
   humo:
     name: Entorno, factura y MCP remoto
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,4 +41,5 @@ jobs:
         if: ${{ vars.FHN_DEMO_API != '' }}
         env:
           FHN_DEMO_API: ${{ vars.FHN_DEMO_API }}
+          FHN_DEMO_MCP_ORIGEN: ${{ vars.FHN_DEMO_MCP_ORIGEN }} # necesario si la API no usa el origen oficial
         run: node scripts/humo-demo.mjs

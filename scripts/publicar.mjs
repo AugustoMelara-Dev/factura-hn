@@ -2,9 +2,9 @@
 /**
  * Publica en npm los paquetes cuya versión aún no está en el registro, en orden de dependencias.
  *
- * Cada paquete se empaqueta con `pnpm pack` (reemplaza `workspace:` por versiones) y el tarball se sube con
- * `npm publish`. Lo ya publicado se salta, así que se puede volver a correr. Correr después de `pnpm build` y
- * `node scripts/verificar-dist.mjs` (`pnpm release` hace las tres cosas).
+ * Se suben los archivos .tgz de verificar-dist.mjs sin volver a empaquetar. En CI se descargan del mismo run
+ * (FHN_RELEASE_DIR); localmente se generan después de las pruebas con una base de pruebas en FHN_PG_URL.
+ * Lo ya publicado se salta, así que se puede volver a correr. Ejecutar después de `pnpm build`.
  *
  * Autenticación:
  * - En el flujo Release (CI), npm usa la publicación de confianza (OIDC de GitHub, npm >= 11.5.1) y firma la
@@ -29,11 +29,11 @@
  * la acción crea la etiqueta en GitHub y la release con el CHANGELOG del paquete.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PUBLICABLES, REPOSITORIO } from './paquetes.mjs';
+import { leerTarballs, PUBLICABLES, REPOSITORIO } from './paquetes.mjs';
 
 const raiz = fileURLToPath(new URL('..', import.meta.url));
 const windows = process.platform === 'win32';
@@ -41,6 +41,7 @@ const args = process.argv.slice(2);
 const ensayo = args.includes('--dry-run');
 const soloPendientes = args.includes('--pendientes');
 const enCI = process.env.GITHUB_ACTIONS === 'true';
+const registro = '--registry=https://registry.npmjs.org';
 if (args.some((a) => a.startsWith('--otp'))) {
   salir('--otp ya no se usa: npm pide la confirmación en el navegador, con tu llave de seguridad.');
 }
@@ -77,16 +78,18 @@ const paquetes = PUBLICABLES.map((carpeta) => {
   const antes = internas.filter((d) => !nombres.has(d));
   if (antes.length) salir(`${j.name} depende de ${antes.join(', ')}, que debe ir antes en PUBLICABLES`);
   nombres.add(j.name);
-  return { dir, nombre: j.name, version: j.version };
+  return { carpeta, nombre: j.name, version: j.version };
 });
 
 /** ¿Ya está esta versión en el registro? Un 404 significa que no; cualquier otro error detiene todo. */
 function publicada({ nombre, version }) {
   try {
-    return ejecutar('npm', ['view', `${nombre}@${version}`, 'version']) === version;
+    const salida = ejecutar('npm', ['view', `${nombre}@${version}`, 'version', '--json', registro]);
+    if (JSON.parse(salida) !== version) salir(`npm no confirmó la versión consultada de ${nombre}@${version}`);
+    return true;
   } catch (e) {
-    if (/E404|404 Not Found/.test(String(e.stderr))) return false;
-    salir(`no se pudo consultar ${nombre}@${version} en npm:\n${e.stderr}`);
+    if (/\bE404\b/.test(`${e.stderr ?? ''}\n${e.stdout ?? ''}`)) return false;
+    salir(`no se pudo consultar ${nombre}@${version} en npm`);
   }
 }
 
@@ -109,9 +112,10 @@ if (!pendientes.length) {
 // Desde la máquina del responsable: sesión abierta y aviso de cuántas confirmaciones hacen falta.
 const manual = !enCI && !ensayo;
 if (manual) {
+  if (!process.env.FHN_PG_URL?.trim()) salir('define FHN_PG_URL con una base desechable de pruebas antes de publicar');
   let usuario;
   try {
-    usuario = ejecutar('npm', ['whoami']);
+    usuario = ejecutar('npm', ['whoami', registro]);
   } catch {
     salir('no hay sesión de npm en esta máquina. Corre `npm login` (abre el navegador) y vuelve a intentarlo.');
   }
@@ -134,22 +138,39 @@ if (manual) {
 const temporal = mkdtempSync(join(tmpdir(), 'fhn-publicar-'));
 const nuevas = [];
 try {
+  const artefacto = enCI && process.env.FHN_RELEASE_DIR;
+  if (enCI && !ensayo && !artefacto) throw new Error('falta FHN_RELEASE_DIR con el artefacto verificado del flujo');
+  const destino = artefacto ? resolve(artefacto) : join(temporal, 'tarballs');
+  const correrScript = (archivo, args = []) => execFileSync(process.execPath, [join(raiz, 'scripts', archivo), ...args], {
+    cwd: raiz, stdio: 'inherit',
+  });
+  if (manual) {
+    correrScript('test-pg.mjs');
+    correrScript('owasp.mjs');
+    correrScript('humo.mjs', ['api']);
+  }
+  if (!artefacto) correrScript('verificar-dist.mjs', [`--tarballs=${destino}`]);
+  if (manual) {
+    correrScript('humo.mjs', ['sdk', 'demo', 'mcp', `--tarballs=${destino}`]);
+    if (ejecutar('git', ['status', '--porcelain', '--untracked-files=no'])) {
+      throw new Error('las comprobaciones dejaron cambios en archivos versionados; no se publicará');
+    }
+  }
+  const tarballs = leerTarballs(raiz, destino);
   for (const [i, p] of pendientes.entries()) {
     const etiqueta = `${p.nombre}@${p.version}`;
-    const destino = mkdtempSync(join(temporal, 'p-'));
-    ejecutar('pnpm', ['pack', '--pack-destination', destino], { cwd: p.dir });
-    const tarball = readdirSync(destino).find((f) => f.endsWith('.tgz'));
+    const tarball = basename(tarballs[p.carpeta]);
     if (manual) {
       console.log(`\n[${i + 1}/${pendientes.length}] ${etiqueta}: confirma en el navegador con Windows Hello cuando npm lo pida.`);
     }
     const r = spawnSync(
       'npm',
-      ['publish', tarball, '--access', 'public', ...(ensayo ? ['--dry-run'] : []), ...(manual ? ['--auth-type=web'] : [])],
+      ['publish', tarball, '--access', 'public', '--ignore-scripts', registro, ...(ensayo ? ['--dry-run'] : []), ...(manual ? ['--auth-type=web'] : [])],
       // Toda la salida va directo a la terminal: npm imprime ahí el enlace y espera el Enter.
       { cwd: destino, stdio: 'inherit', shell: windows },
     );
     if (r.status !== 0) {
-      salir(
+      throw new Error(
         manual
           ? `falló npm publish de ${etiqueta}. Si la confirmación venció o se canceló, vuelve a correr el mismo comando: lo ya publicado se salta.`
           : `falló npm publish de ${etiqueta}`,
@@ -171,7 +192,10 @@ try {
 `);
     }
   }
+} catch (e) {
+  console.error(`publicar: ${e.message}`);
+  process.exitCode = 1;
 } finally {
   rmSync(temporal, { recursive: true, force: true });
 }
-console.log(ensayo ? 'Ensayo terminado: no se publicó nada.' : `Publicados: ${nuevas.join(', ')}`);
+if (!process.exitCode) console.log(ensayo ? 'Ensayo terminado: no se publicó nada.' : `Publicados: ${nuevas.join(', ')}`);
