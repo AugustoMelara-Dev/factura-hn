@@ -134,7 +134,7 @@ GRANT SELECT, INSERT ON fhn_eventos TO ${r};
 DO $$ BEGIN EXECUTE format('GRANT USAGE ON SEQUENCE %s TO ${r}', pg_get_serial_sequence('fhn_eventos', 'id')); END $$;`;
 }
 
-export const VERSION_ESQUEMA_POSTGRES = 4;
+export const VERSION_ESQUEMA_POSTGRES = 5;
 
 /** Esquema idempotente; `migrar()` lo aplica con un candado consultivo para no chocar entre réplicas. */
 export const ESQUEMA_POSTGRES = `
@@ -167,6 +167,18 @@ CREATE TABLE IF NOT EXISTS fhn_documentos (
   UNIQUE (tenant, identificador, correlativo)
 );
 CREATE INDEX IF NOT EXISTS fhn_documentos_fecha ON fhn_documentos (tenant, fecha_emision, numero);
+-- v5: PostgreSQL valida el CHECK sobre TODA la tabla, también con FORCE RLS. No reescribe el JSON.
+ALTER TABLE fhn_documentos DROP CONSTRAINT IF EXISTS fhn_documentos_estado_json;
+ALTER TABLE fhn_documentos ADD CONSTRAINT fhn_documentos_estado_json CHECK ((
+  estado = datos->>'estado' AND CASE estado
+    WHEN 'EMITIDO' THEN datos->'anulacion' IS NULL
+    WHEN 'ANULADO' THEN json_typeof(datos->'anulacion') = 'object'
+      AND json_typeof(datos->'anulacion'->'motivo') = 'string'
+      AND (datos->'anulacion'->>'motivo') ~ '[^[:space:]]'
+      AND json_typeof(datos->'anulacion'->'fecha') = 'string'
+      AND json_typeof(datos->'anulacion'->'hora') = 'string'
+    ELSE false END
+) IS TRUE);
 -- Notas de un documento (suma de notas de crédito sobre un original).
 CREATE INDEX IF NOT EXISTS fhn_documentos_referencia ON fhn_documentos (tenant, (datos->'referencia'->>'numero'))
   WHERE datos->'referencia' IS NOT NULL;
@@ -209,6 +221,12 @@ END $$;
 
 CREATE OR REPLACE FUNCTION fhn_solo_anular() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.estado IS DISTINCT FROM 'EMITIDO' THEN
+      RAISE EXCEPTION 'factura-hn: un documento nuevo debe estar emitido (Art. 41)';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF NOT (OLD.estado = 'EMITIDO' AND NEW.estado = 'ANULADO' AND NEW.tenant = OLD.tenant
           AND NEW.numero = OLD.numero AND NEW.identificador = OLD.identificador
           AND NEW.correlativo = OLD.correlativo AND NEW.fecha_emision = OLD.fecha_emision
@@ -241,7 +259,7 @@ CREATE TRIGGER fhn_autorizaciones_sin_editar BEFORE UPDATE ON fhn_autorizaciones
 DROP TRIGGER IF EXISTS fhn_autorizaciones_sin_borrar ON fhn_autorizaciones;
 CREATE TRIGGER fhn_autorizaciones_sin_borrar BEFORE DELETE ON fhn_autorizaciones FOR EACH ROW EXECUTE FUNCTION fhn_no_borrar();
 DROP TRIGGER IF EXISTS fhn_documentos_solo_anular ON fhn_documentos;
-CREATE TRIGGER fhn_documentos_solo_anular BEFORE UPDATE ON fhn_documentos FOR EACH ROW EXECUTE FUNCTION fhn_solo_anular();
+CREATE TRIGGER fhn_documentos_solo_anular BEFORE INSERT OR UPDATE ON fhn_documentos FOR EACH ROW EXECUTE FUNCTION fhn_solo_anular();
 CREATE OR REPLACE FUNCTION fhn_bitacora_inmutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   -- v4: la bitácora de un tenant solo de prueba se borra con él en la purga (ver fhn_no_borrar).
@@ -477,4 +495,3 @@ ${permisosFiscales(rol)}`);
     };
   }
 }
-

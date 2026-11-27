@@ -33,6 +33,20 @@ const doc = await emitir(entrada, { almacen, establecimiento: '000', puntoEmisio
 
 El documento se guarda como `json`, no `jsonb`, para que se lea exactamente como se emitió.
 
+### Migrar al esquema v5
+
+Ejecuta `migrar()` como dueño de las tablas, antes de servir con la nueva versión. Programa una ventana:
+el cambio obtiene un bloqueo exclusivo y comprueba el estado y la constancia de anulación de **todas**
+las filas, incluso bajo `FORCE ROW LEVEL SECURITY`. No hace falta desactivar las políticas ni usar
+`BYPASSRLS`. La API ejecuta primero esta migración con `migrarApi`; sin conexión de migración, el
+arranque exige la protección ya instalada.
+
+Si falla la restricción `fhn_documentos_estado_json`, la transacción revierte y no registra `esquema-v5`.
+Mantén detenidas las escrituras y conserva un respaldo y la bitácora. Revisa las discrepancias con el
+responsable fiscal en el contexto autorizado de cada tenant, contrastando el documento y su constancia.
+La migración no elige cuál estado es correcto ni cambia históricos. No marques la versión manualmente:
+la puesta en servicio queda pendiente de una resolución documentada y una validación completa.
+
 ## Pruebas
 
 ```bash

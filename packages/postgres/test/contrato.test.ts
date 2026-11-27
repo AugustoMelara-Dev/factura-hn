@@ -7,7 +7,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { anular, buscarDocumento, emitir, registrarAutorizacion, type AlmacenFiscal } from 'factura-hn';
 import { DATOS_CONTRATO as D, ejecutarContratoAlmacen } from 'factura-hn/pruebas';
-import { AlmacenPostgres } from '../src';
+import { AlmacenPostgres, esTransaccionPostgres } from '../src';
 
 const URL_PG = process.env.FHN_PG_URL;
 const conPostgres = URL_PG ? describe : describe.skip;
@@ -90,10 +90,11 @@ conPostgres('Postgres', () => {
   });
 
   const emitido = async () => {
-    const a = new AlmacenPostgres(pool, { tenant: `prueba-${randomUUID()}` });
+    const tenant = `prueba-${randomUUID()}`;
+    const a = new AlmacenPostgres(pool, { tenant });
     await registrarAutorizacion(a, D.autorizacion('CAI-A', 1, 100));
     const doc = await emitir(D.entrada(), { almacen: a, establecimiento: '000', puntoEmision: '001', opciones: { reloj: D.reloj } });
-    return { a, doc };
+    return { a, doc, tenant };
   };
 
   it('registros simultáneos de prueba y real en un mismo punto, de tipos distintos: la demo nunca entra después de la real', async () => {
@@ -251,7 +252,9 @@ conPostgres('Postgres', () => {
     const alterado = { ...doc, estado: 'ANULADO', totales: { ...doc.totales, total: 1 } };
     await expect(pool.query("UPDATE fhn_documentos SET estado = 'ANULADO', datos = $3 WHERE tenant = $1 AND numero = $2", [t, doc.numero, JSON.stringify(alterado)]))
       .rejects.toThrow(/solo puede anularse/);
-    await pool.query("UPDATE fhn_documentos SET estado = 'ANULADO' WHERE tenant = $1 AND numero = $2", [t, doc.numero]);
+    await expect(pool.query("UPDATE fhn_documentos SET estado = 'ANULADO' WHERE tenant = $1 AND numero = $2", [t, doc.numero]))
+      .rejects.toMatchObject({ code: '23514', constraint: 'fhn_documentos_estado_json' });
+    await anular(doc.numero, { almacen: a, motivo: 'Corrección', reloj: D.reloj });
     await expect(pool.query("UPDATE fhn_documentos SET estado = 'EMITIDO' WHERE tenant = $1", [t])).rejects.toThrow(/solo puede anularse/);
     await expect(pool.query('UPDATE fhn_series SET ultimo = 0 WHERE tenant = $1', [t])).rejects.toThrow(/no retrocede/);
     // Art. 53 num. 2: una autorización no se edita y al anular el contenido no cambia.
@@ -259,6 +262,70 @@ conPostgres('Postgres', () => {
     await expect(pool.query('DELETE FROM fhn_series WHERE tenant = $1', [t])).rejects.toThrow(/no se borran/);
     await expect(pool.query('DELETE FROM fhn_eventos WHERE tenant = $1', [t])).rejects.toThrow(/bitácora/);
     await expect(pool.query("UPDATE fhn_eventos SET tipo = 'X' WHERE tenant = $1", [t])).rejects.toThrow(/bitácora/);
+  });
+
+  it('comprueba el estado y la constancia desde la inserción', async () => {
+    const { doc } = await emitido();
+    const insertar = (estado: string, datos: unknown) => pool.query(
+      'INSERT INTO fhn_documentos (tenant, numero, identificador, correlativo, fecha_emision, estado, datos) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [`prueba-${randomUUID()}`, doc.numero, '000-001-01', doc.correlativo, doc.fechaEmision, estado, JSON.stringify(datos)],
+    );
+    for (const datos of [{ ...doc, estado: null }, { ...doc, estado: 'ANULADO' }, { ...doc, anulacion: null }]) {
+      await expect(insertar('EMITIDO', datos)).rejects.toMatchObject({ code: '23514', constraint: 'fhn_documentos_estado_json' });
+    }
+    await expect(insertar('ANULADO', { ...doc, estado: 'ANULADO', anulacion: { motivo: 'Ajuste', fecha: doc.fechaEmision, hora: '08:00:00' } }))
+      .rejects.toThrow(/nuevo debe estar emitido/);
+  });
+
+  it('al anular exige una constancia con motivo, fecha y hora', async () => {
+    const { a, doc, tenant } = await emitido();
+    for (const anulacion of [null, {}, { motivo: '  ', fecha: '2026-01-01', hora: '08:00:00' }, { motivo: 'Ajuste', hora: '08:00:00' }]) {
+      await expect(pool.query("UPDATE fhn_documentos SET estado = 'ANULADO', datos = $3 WHERE tenant = $1 AND numero = $2",
+        [tenant, doc.numero, JSON.stringify({ ...doc, estado: 'ANULADO', anulacion })]))
+        .rejects.toMatchObject({ code: '23514', constraint: 'fhn_documentos_estado_json' });
+    }
+    expect(await buscarDocumento(a, doc.numero)).toEqual(doc);
+  });
+
+  it.each([false, true])('v5 comprueba históricos invisibles bajo FORCE RLS sin reescribirlos (discrepancia: %s)', async (discrepancia) => {
+    const nombre = `prueba_v5_${randomUUID().replace(/-/g, '')}`;
+    const u = new URL(URL_PG!);
+    u.searchParams.set('options', `-c role=${nombre} -c search_path=${nombre}`);
+    const propio = new pg.Pool({ connectionString: u.toString(), max: 1 });
+    const { doc, tenant } = await emitido();
+    const original = JSON.stringify(doc);
+    await pool.query(`CREATE ROLE ${nombre} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    try {
+      await pool.query(`GRANT ${nombre} TO CURRENT_USER`);
+      await pool.query(`CREATE SCHEMA ${nombre} AUTHORIZATION ${nombre}`);
+      // Instantánea de entrada, sin ejecutar una versión anterior del adaptador.
+      await propio.query(`CREATE TABLE fhn_documentos AS SELECT $1::text AS tenant, $2::text AS numero,
+        '000-001-01'::text AS identificador, 1 AS correlativo, $3::date AS fecha_emision, $4::text AS estado, $5::json AS datos`,
+        [tenant, doc.numero, doc.fechaEmision, discrepancia ? 'ANULADO' : 'EMITIDO', original]);
+      await propio.query(`ALTER TABLE fhn_documentos ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE fhn_documentos FORCE ROW LEVEL SECURITY;
+        CREATE POLICY por_tenant ON fhn_documentos USING (tenant = current_setting('factura_hn.tenant', true))`);
+      expect((await propio.query('SELECT 1 FROM fhn_documentos')).rowCount).toBe(0);
+      const almacen = new AlmacenPostgres(propio);
+      if (discrepancia) {
+        await expect(almacen.migrar()).rejects.toMatchObject({ code: '23514', constraint: 'fhn_documentos_estado_json' });
+        expect((await propio.query("SELECT to_regclass('fhn_migraciones') AS tabla")).rows[0].tabla).toBeNull();
+      } else {
+        await almacen.migrar();
+        await almacen.migrar();
+        expect((await propio.query("SELECT 1 FROM fhn_migraciones WHERE clave = 'esquema-v5'")).rowCount).toBe(1);
+      }
+      // La política sigue activa; con el tenant fijado se pueden comparar incluso los bytes del JSON.
+      const filas = await new AlmacenPostgres(propio, { tenant }).transaccion(tx => {
+        if (!esTransaccionPostgres(tx)) throw new Error('Se esperaba una transacción de Postgres');
+        return tx.consulta('SELECT estado, datos::text AS datos FROM fhn_documentos');
+      });
+      expect(filas.rows).toEqual([{ estado: discrepancia ? 'ANULADO' : 'EMITIDO', datos: original }]);
+    } finally {
+      await propio.end();
+      await pool.query(`DROP SCHEMA IF EXISTS ${nombre} CASCADE`);
+      await pool.query(`DROP ROLE ${nombre}`);
+    }
   });
 
   it('la purga de prueba borra solo datos con CAI ficticio, del tenant pedido y en esa transacción', async () => {

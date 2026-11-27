@@ -28,12 +28,14 @@ const doc = await emitir(entrada, { almacen, establecimiento: '000', puntoEmisio
   de forma asíncrona (hasta `esperaMaxima`, 10 s por defecto) sin bloquear el hilo.
 - **Todo o nada.** Si la validación, el guardado o tu gancho `alEmitir` fallan, se revierte y el número no se
   consume.
-- **La base se protege sola.** Hay disparadores que impiden borrar documentos o autorizaciones, cambiar un
-  documento emitido salvo para anularlo (Art. 41) y hacer retroceder la serie. Esto aplica aunque alguien
-  edite la base a mano.
+- **Protección contra cambios accidentales.** Los disparadores protegen documentos, autorizaciones,
+  series y bitácora. El almacén habilita `recursive_triggers` en su conexión para que los disparadores de
+  borrado también se ejecuten con `REPLACE`. El acceso directo a SQLite es de confianza: quien lo tenga
+  puede modificar el esquema o la configuración. Usa el SDK para emitir y anular.
 
-El esquema está en `ESQUEMA_SQLITE`, con tablas `fhn_*`. Se aplica al crear el almacén y es idempotente. Por
-defecto pone la base en modo WAL; pasa `{ wal: false }` para no tocarlo.
+El esquema está en `ESQUEMA_SQLITE`, con tablas `fhn_*`. Se aplica de forma atómica al crear el almacén y es
+idempotente. Si lo aplicas manualmente, ejecútalo dentro de una transacción. Este esquema no corrige documentos
+ya modificados manualmente. Por defecto pone la base en modo WAL; pasa `{ wal: false }` para no tocarlo.
 
 Pasa la batería de contrato de `factura-hn/pruebas`, incluidas 50 emisiones concurrentes desde 5 conexiones.
 
