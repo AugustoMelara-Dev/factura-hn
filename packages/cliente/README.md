@@ -9,7 +9,9 @@ una prueba falla si quedan desactualizados. Sin dependencias pesadas
 ```ts
 import { crearCliente, ErrorFacturaHN } from '@factura-hn/cliente';
 
-const fhn = crearCliente({ url: 'http://127.0.0.1:8787', llave: process.env.FHN_LLAVE! });
+const fhn = crearCliente({ url: 'http://127.0.0.1:8787', llave: process.env.FHN_LLAVE!, redirect: 'error' });
+// Esta venta de ejemplo solo se hace con una llave del tenant de prueba.
+await fhn.exigirTenantDePrueba();
 // Una clave por venta: créala al abrir la venta y guárdala con ella. Un reintento de la misma venta usa la
 // misma clave y recibe la misma factura (`repetida: true`); otra venta lleva otra clave.
 const clave = crypto.randomUUID();
@@ -33,6 +35,9 @@ anular: `fhn.anular(numero, motivo, { operador })`.
 
 `emitir` devuelve también `enlaces` (`pdf`, `html`, `txt`): las rutas de la representación impresa. `fhn.sesion()`
 dice con qué llave hablas y, si aún no puedes emitir, qué falta (`pendientes`, con su solución).
+`fhn.exigirTenantDePrueba()` rechaza llaves sin la marca `fhn_test_` y exige que la API confirme
+`modoTenant: prueba` en `/v1/sesion`. Úsalo antes de operar con datos ficticios. `redirect: 'error'` evita
+seguir redirecciones al enviar solicitudes o descargar archivos con el cliente.
 
 `fhn.documentos(desde, hasta)` recorre todas las páginas; `fhn.paginaDocumentos(desde, hasta, { limite, cursor })`
 lee una por una (`hayMas`, `siguiente`).

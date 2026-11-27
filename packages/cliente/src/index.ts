@@ -43,6 +43,8 @@ export interface OpcionesCliente {
    * `imprimirOperador: true` al emitir.
    */
   operador?: string;
+  /** Cómo manejar redirecciones HTTP. Usa `'error'` si necesitas fijar el destino de la llave y los datos. */
+  redirect?: RequestRedirect;
   fetch?: typeof fetch;
 }
 
@@ -94,15 +96,18 @@ const enc = encodeURIComponent;
 
 export function crearCliente(o: OpcionesCliente) {
   // Las cabeceras HTTP no admiten tildes: el operador va codificado y la API lo decodifica.
-  const cabeceras: Record<string, string> = { authorization: `Bearer ${o.llave}` };
+  const { llave, redirect } = o;
+  const baseUrl = o.url.replace(/\/+$/, '');
+  const cabeceras: Record<string, string> = { authorization: `Bearer ${llave}` };
   if (o.operador !== undefined) cabeceras['x-operador'] = enc(o.operador);
   const api: Client<paths> = createClient<paths>({
-    baseUrl: o.url.replace(/\/+$/, ''),
+    baseUrl,
     headers: cabeceras,
+    ...(redirect && { redirect }),
     fetch: o.fetch,
   });
   const archivo = async (ruta: string, tipo: 'pdf' | 'html' | 'txt' | 'csv' | 'jsonl') => {
-    const resp = await (o.fetch ?? fetch)(`${o.url.replace(/\/+$/, '')}${ruta}`, { headers: cabeceras });
+    const resp = await (o.fetch ?? fetch)(`${baseUrl}${ruta}`, { headers: cabeceras, redirect });
     if (!resp.ok) {
       throw errorDe(resp.status, resp.statusText, (await resp.json().catch(() => ({}))) as CuerpoError);
     }
@@ -127,6 +132,14 @@ export function crearCliente(o: OpcionesCliente) {
      */
     async sesion(): Promise<Sesion> {
       return exigir(await api.GET('/v1/sesion')).sesion;
+    },
+
+    /** Preflight de los ejemplos: exige una llave de prueba y que la misma API confirme el modo del tenant. */
+    async exigirTenantDePrueba(): Promise<void> {
+      const mensaje = 'Este ejemplo requiere una llave fhn_test_ de un tenant de prueba.';
+      if (!llave.startsWith('fhn_test_')) throw new Error(mensaje);
+      const r = await api.GET('/v1/sesion', { redirect: 'error', signal: AbortSignal.timeout(5_000), cache: 'no-store' });
+      if (r.response.status !== 200 || r.data?.sesion?.modoTenant !== 'prueba') throw new Error(mensaje);
     },
 
     /**

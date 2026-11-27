@@ -4,14 +4,14 @@ import { fileURLToPath } from 'node:url';
 import openapiTS, { astToString } from 'openapi-typescript';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
-import { crearApp, crearTenant, migrarApi } from '@factura-hn/api';
+import { CofreSecretos, crearApp, crearTenant, migrarApi } from '@factura-hn/api';
 import { crearCliente, ErrorFacturaHN } from '../src';
 
 const archivo = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
 describe('los tipos están generados desde la especificación actual', () => {
   it('packages/api/openapi.json coincide con la API', async () => {
-    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado' });
+    const app = crearApp({ pool: {} as pg.Pool, modo: 'alojado', cofre: new CofreSecretos(Buffer.alloc(32, 7).toString('base64')) });
     const actual = await (await app.request('/openapi.json')).json();
     expect(JSON.parse(readFileSync(archivo('../../api/openapi.json'), 'utf8'))).toEqual(actual);
   });
