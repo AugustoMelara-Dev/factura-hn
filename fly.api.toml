@@ -1,7 +1,8 @@
 # API de la demostración pública en Fly.io (FHN_MODO=demo). Guía paso a paso: docs/despliegue-demo.md.
 #   fly deploy -c fly.api.toml --ha=false        (desde la raíz del repositorio; una sola máquina)
-# Los secretos (DATABASE_URL, FHN_DEMO_SECRETO, SUPABASE_CA, FHN_PROXIES_DE_CONFIANZA) van con `fly secrets import`,
-# nunca aquí. La credencial del dueño de la base (FHN_MIGRAR_URL) NO va a Fly: la migración corre aparte, antes de
+# Configura DATABASE_URL, FHN_CLAVE_CIFRADO (32 bytes en base64), FHN_DEMO_SECRETO y SUPABASE_CA con Fly secrets.
+# Configura también FHN_IP_CLIENTE_REDES y FHN_PROXIES_DE_CONFIANZA desde la instalación; no adivines redes.
+# La credencial del dueño de la base (FHN_MIGRAR_URL) NO va a Fly: la migración corre aparte, antes de
 # desplegar, con `node packages/api/dist/cli.js migrar` (ver docs/despliegue-demo.md). Cambia el nombre de la
 # aplicación si ya está tomado y, con él, las URL de [env] y FHN_API_URL de fly.mcp.toml.
 app = "factura-hn-demo-api"
@@ -21,7 +22,8 @@ kill_timeout = "15s"
   # «::» escucha en IPv6 y en IPv4: la red privada de Fly (<app>.internal, por donde llama el MCP remoto) es
   # solo IPv6, y el proxy público llega por IPv4.
   FHN_HOST = "::"
-  # El proxy de Fly pone aquí la dirección de cada visitante (y la reemplaza si el cliente la manda).
+  # Solo se acepta esta cabecera cuando el socket llega desde FHN_IP_CLIENTE_REDES (los proxies que la reemplazan).
+  # Las llamadas directas del MCP por la red privada usan X-Forwarded-For; ahí rige FHN_PROXIES_DE_CONFIANZA.
   FHN_IP_CLIENTE_CABECERA = "Fly-Client-IP"
   FHN_DEMO_ORIGENES = "https://augustomelara-dev.github.io"
   # URL públicas para los ejemplos de cada entorno nuevo. Con un dominio propio, cámbialas aquí.

@@ -34,14 +34,19 @@ Para empezar de cero (borra **todos** los datos): `docker compose down -v`.
 
 ## La consola del operador
 
-Las llaves y los tenants se crean con la consola `factura-hn-api`, que corre dentro del contenedor de la API:
+Las llaves y los tenants se crean con la consola `factura-hn-api`. En la demostración local se puede ejecutar
+dentro del contenedor de la API:
 
 ```bash
 docker compose exec api factura-hn-api ayuda          # lista los comandos
 docker compose exec api factura-hn-api <comando> --help
 ```
 
-Así aparece en esta guía, en la [guía de la API](api.md) y en los mensajes del servidor.
+En la instalación de un negocio se ejecuta en un contenedor puntual que recibe la conexión del dueño:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador ayuda
+```
 
 Sin Docker (la API arrancada con `node packages/api/dist/servidor.js`, ver «Sin Docker» en la
 [guía de la API](api.md#sin-docker)), la misma consola es `node packages/api/dist/cli.js <comando>`, con las mismas
@@ -49,48 +54,42 @@ variables `DATABASE_URL` y `FHN_MIGRAR_URL`.
 
 ## Poner en marcha un negocio
 
-1. **Sin demostración.** En `docker-compose.yml`, `FHN_DEMO: "0"`, o bórralo. El tenant `local` es el de tu
-   negocio y arranca vacío.
-2. **Contraseña de la base, antes del primer arranque.** El `docker-compose.yml` del repositorio usa `trust`
-   porque la base no sale de la red interna de Compose. En un equipo compartido, define una contraseña en un
-   archivo `.env` que **no** se versiona. Postgres la aplica solo al crear la base: si ya arrancaste, empieza
-   con `docker compose down -v` (borra los datos) antes de emitir documentos reales.
+1. Usa `docker-compose.negocio.yml` junto a `docker-compose.yml`, en ese orden, para todas las operaciones del
+   negocio. El proyecto usa otro volumen y desactiva la demostración. La preparación crea el tenant `local` vacío.
+   Nunca conectes el volumen de la demostración a una instalación real.
+2. **Credenciales antes del primer arranque.** Define estos valores en tu entorno o en un `.env` local sin
+   versionar. Usa contraseñas aleatorias distintas para PostgreSQL y `fhn_api`; codifica sus caracteres
+   reservados en las URL. Genera la clave del cofre con `openssl rand -base64 32` y guárdala con los respaldos.
 
    ```bash
-   # .env (junto a docker-compose.yml; agrega .env a tu .gitignore)
-   POSTGRES_PASSWORD=una-contraseña-larga-y-aleatoria
-   FHN_API_PASSWORD=otra-contraseña-larga-y-aleatoria
+   # .env (junto a docker-compose.yml)
+   POSTGRES_PASSWORD=<contraseña-del-dueño>
+   DATABASE_URL=postgres://fhn_api:<contraseña-del-rol-api>@db:5432/factura_hn
+   FHN_CLAVE_CIFRADO=<salida-de-openssl-rand-base64-32>
    ```
 
-   ```yaml
-   # docker-compose.override.yml
-   services:
-     db:
-       environment:
-         POSTGRES_HOST_AUTH_METHOD: scram-sha-256
-         POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-     api:
-       environment:
-         DATABASE_URL: postgres://fhn_api:${FHN_API_PASSWORD}@db:5432/factura_hn
-         FHN_MIGRAR_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/factura_hn
-   ```
-
-   La API corre como `fhn_api`, un rol que no es dueño de las tablas; `postgres` solo migra al arrancar. Con
-   contraseñas, crea `fhn_api` con la suya **antes** de arrancar la API (`\password` la pide sin dejarla en el
-   historial; escribe la misma de `FHN_API_PASSWORD`):
+   Proporciona `FHN_MIGRAR_URL=postgres://postgres:<contraseña-del-dueño>@db:5432/factura_hn` al ejecutar
+   `operador` (desde un entorno o archivo `.env` sin versionar). Solo ese contenedor recibe la URL del dueño.
+   Crea `fhn_api` **antes** de preparar la base (`\password` pide la contraseña de `DATABASE_URL` sin
+   dejarla en el historial):
 
    ```bash
-   docker compose up -d --wait db
-   docker compose exec db psql -U postgres -d factura_hn \
+   docker compose -f docker-compose.yml -f docker-compose.negocio.yml up -d --wait db
+   docker compose -f docker-compose.yml -f docker-compose.negocio.yml exec db psql -U postgres -d factura_hn \
      -c "CREATE ROLE fhn_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT" -c "\password fhn_api"
-   docker compose up -d --build --wait
+   docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm --build operador
+   docker compose -f docker-compose.yml -f docker-compose.negocio.yml up -d --build --wait api
    ```
+
+   El operador migra, recifra los secretos de webhooks en claro y prepara `local` si falta. El contenedor
+   de la API arranca con `fhn_api`, sin la credencial del dueño. Si detecta un esquema anterior, tenants
+   de otros negocios activos o con llaves no revocadas, o un tenant `local` sin preparar, se niega a servir.
 
 3. **Crea la llave admin** de tu negocio y guárdala en un gestor de contraseñas. No sale en el log del
    servidor: la consola la imprime solo en tu terminal.
 
    ```bash
-   docker compose exec api factura-hn-api llave crear local --rol admin --nombre Administración
+   docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador llave crear local --rol admin --nombre Administración
    ```
 4. **Configura con la llave admin** (desde `/docs` o con `curl`):
    - el emisor: `POST /v1/emisores` (los siete datos del Art. 10 num. 1);
@@ -98,9 +97,8 @@ variables `DATABASE_URL` y `FHN_MIGRAR_URL`.
    - una llave de **caja** por punto de emisión: `POST /v1/llaves` con `rol: "caja"`, `establecimiento` y
      `puntoEmision`. Cada caja usa solo su llave.
 5. **Cajas en la red local.** La API escucha en `127.0.0.1`. Para que otras computadoras la alcancen, pon
-   delante un proxy con TLS (Caddy, nginx) en la IP del equipo, o cambia el puerto publicado a la IP de la red
-   local (`"192.168.1.10:8787:8787"`) solo si la red es de confianza. Nunca la publiques a Internet sin TLS. Con
-   el proxy, define `FHN_PROXIES_DE_CONFIANZA` en el servicio `api` con la dirección del proxy tal como la ve
+   delante un proxy con TLS (Caddy, nginx) en la IP del equipo. Define `FHN_PROXIES_DE_CONFIANZA` en el
+   servicio `api` con la dirección del proxy tal como la ve
    la API (p. ej. `"172.18.0.5"`): así el límite de intentos distingue cada caja y una solicitud que no pase por
    el proxy no puede elegir su cubeta. También acepta el número de proxies (`"1"`), pero **solo si a la API se
    llega únicamente por el proxy**: deja el puerto publicado en `127.0.0.1` (ver «Límites de solicitudes» en la
@@ -109,56 +107,47 @@ variables `DATABASE_URL` y `FHN_MIGRAR_URL`.
 ## Respaldos
 
 Los documentos fiscales no se borran ni se editan; el respaldo es lo que los protege de un disco dañado.
+Los comandos de esta sección se ejecutan con ambos archivos de Compose en una instalación de negocio.
 
 ```bash
-# Respaldo diario (cópialo fuera del equipo: disco externo o nube del negocio)
-docker compose exec -T db pg_dump -U postgres -d factura_hn -Fc > respaldo-$(date +%F).dump
+# En Bash: selecciona el proyecto del negocio para todos estos comandos.
+compose=(docker compose -f docker-compose.yml -f docker-compose.negocio.yml)
+"${compose[@]}" exec -T db pg_dump -U postgres -d factura_hn -Fc > respaldo-$(date +%F).dump
 
-# Restaurar en una instalación nueva, antes de emitir nada
-docker compose up -d --wait db
-docker compose exec -T db pg_restore -U postgres -d factura_hn --clean --if-exists < respaldo-AAAA-MM-DD.dump
-docker compose up -d --wait
+# Restaurar en una instalación nueva con los mismos roles y la clave de cifrado original
+"${compose[@]}" up -d --wait db
+# Crea fhn_api y asígnale su contraseña como en el primer arranque.
+"${compose[@]}" exec db psql -U postgres -d factura_hn -c 'CREATE ROLE fhn_app NOLOGIN NOBYPASSRLS'
+"${compose[@]}" exec -T db pg_restore -U postgres -d factura_hn --clean --if-exists < respaldo-AAAA-MM-DD.dump
+"${compose[@]}" run --rm --build operador
+"${compose[@]}" up -d --build --wait api
 ```
 
 Prueba la restauración al menos una vez. El Reglamento remite el plazo de conservación al de prescripción del Código Tributario (Arts. 5 y 43) y no lo fija: mientras tanto, conserva todo.
 
 ## Actualizar
 
+Antes de actualizar, haz un respaldo y lee el `CHANGELOG.md`. Detén la API y cualquier worker de webhooks
+antes de migrar. Si vienes de un esquema anterior a v13, la v13 separa el arrendamiento del calendario de
+entrega: no mezcles workers viejos y nuevos contra esa base. Tras migrar, inicia todas las instancias con
+la misma versión. Usa el mismo proyecto, volumen, roles y clave de cifrado de la instalación existente.
+
 ```bash
+docker compose -f docker-compose.yml -f docker-compose.negocio.yml stop api
 git pull
-docker compose up -d --build --wait   # las migraciones corren solas al arrancar y no borran datos
+docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm --build operador
+docker compose -f docker-compose.yml -f docker-compose.negocio.yml up -d --build --wait api
 ```
 
-**Si tienes un `docker-compose.override.yml` con contraseñas** (de una versión anterior de esta guía, con
-`DATABASE_URL: postgres://postgres:…`): desde esta versión el `docker-compose.yml` separa el dueño de las tablas
-(`FHN_MIGRAR_URL`) del rol con el que corre la API (`DATABASE_URL`, `fhn_api`). Antes de actualizar, elige una:
+Si la instalación anterior usaba otro proyecto o `docker-compose.override.yml`, conserva su respaldo y
+restáuralo en el proyecto del negocio antes de emitir. El volumen nuevo empieza vacío; cambiar las variables
+de Compose no cambia el método de autenticación de un volumen ya inicializado. Verifica el rol, la clave del
+cofre y el último correlativo en la instalación restaurada antes de mover las cajas.
 
-- **Recomendado:** crea `fhn_api` con su contraseña y pon **las dos** URL en tu override, cada una con su
-  contraseña (como en el ejemplo de «Poner en marcha un negocio»):
-
-  ```bash
-  # agrega FHN_API_PASSWORD a tu .env; después:
-  docker compose exec db psql -U postgres -d factura_hn \
-    -c "CREATE ROLE fhn_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT" -c "\password fhn_api"
-  ```
-
-  ```yaml
-  services:
-    api:
-      environment:
-        DATABASE_URL: postgres://fhn_api:${FHN_API_PASSWORD}@db:5432/factura_hn
-        FHN_MIGRAR_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/factura_hn
-  ```
-
-- **Seguir como antes:** en tu override, deja `DATABASE_URL` con `postgres` y anula la nueva variable con
-  `FHN_MIGRAR_URL: ""`. La API corre como dueño de las tablas y lo avisa en el log.
-
-Si no cambias nada, o solo cambias `FHN_MIGRAR_URL` y dejas `DATABASE_URL` con `postgres`, la API no arranca
-y el log dice qué cambiar (tu override hereda `FHN_MIGRAR_URL` del `docker-compose.yml`, y las dos URL quedan con
-el mismo usuario): no corre como superusuario creyendo que no lo es.
-
-Antes de actualizar, haz un respaldo. Lee el `CHANGELOG.md`: mientras la versión sea 0.x, una versión menor
-puede traer cambios incompatibles.
+**Secretos de webhook en claro.** Una instalación local anterior guardaba los secretos con el prefijo `plano:`
+porque no tenía clave de cifrado. La tarea `operador` los recifra con el dueño de las tablas y `FHN_CLAVE_CIFRADO`
+antes de arrancar la API. Fuera de Compose puedes hacer lo mismo con la consola (`factura-hn-api migrar`)
+o al arrancar con `FHN_MIGRAR_URL`. Con el cofre activo, la API no arranca si queda algún secreto en claro.
 
 ## Llaves
 
@@ -167,8 +156,8 @@ puede traer cambios incompatibles.
 | Ver las llaves (sin el secreto) | `GET /v1/llaves` con la llave admin |
 | Otra llave de caja | `POST /v1/llaves` |
 | Revocar una llave | `DELETE /v1/llaves/{prefijo}` |
-| La primera llave admin del negocio | `docker compose exec api factura-hn-api llave crear local --rol admin --nombre Administración` |
-| Perdí la llave admin | `docker compose exec api factura-hn-api llave crear local --rol admin --nombre "nueva"` |
+| La primera llave admin del negocio | `docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador llave crear local --rol admin --nombre Administración` |
+| Perdí la llave admin | `docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador llave crear local --rol admin --nombre "nueva"` |
 | Perdí la llave de caja del demo | `docker compose exec api factura-hn-api demo llave` |
 
 La base guarda solo el hash de cada llave: una llave perdida no se recupera, se reemplaza.
@@ -178,17 +167,18 @@ La base guarda solo el hash de cada llave: una llave perdida no se recupera, se 
 | Variable | Por defecto | |
 |---|---|---|
 | `DATABASE_URL` | (obligatoria) | Conexión con la que corre la API (Postgres 13 o más reciente). En Compose, el rol `fhn_api`, que no es dueño de las tablas |
-| `FHN_MIGRAR_URL` | — | Conexión del dueño de las tablas, para migrar al arrancar y para la consola. Sin ella, la API corre como dueño de las tablas y lo avisa en el log |
-| `FHN_MIGRAR_AL_ARRANCAR` | `1` | `0`: la API no migra al arrancar ni necesita al dueño de las tablas; exige el esquema al día y que `DATABASE_URL` no sea dueño, superusuario ni `BYPASSRLS`. La migración corre aparte (`factura-hn-api migrar`). No sirve en modo local |
-| `FHN_MODO` | `local` | `local` (un negocio), `alojado` (varios tenants) o `demo` (la demostración pública: solo entornos de prueba que se borran a las 24 h, ver [demo.md](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/demo.md)). Sin definir, la API avisa en el log que corre en modo local. En modo local no arranca si la base tiene tenants distintos de `local` y `demo` |
+| `FHN_MIGRAR_URL` | — | Conexión del dueño de las tablas para migrar y para la consola. Si no se define y se mantiene la migración al arrancar, la API usa `DATABASE_URL` también para migrar y avisa en el log. En Compose del negocio, solo la recibe `operador` |
+| `FHN_MIGRAR_AL_ARRANCAR` | `1` | `0`: la API exige el esquema al día y que `DATABASE_URL` no sea dueño, superusuario ni `BYPASSRLS`. La migración corre aparte (`factura-hn-api migrar`); en modo local sin `FHN_MIGRAR_URL`, prepara la base antes con `factura-hn-api migrar --preparar-local` |
+| `FHN_MODO` | `local` | `local` (un negocio), `alojado` (varios tenants) o `demo` (la demostración pública: solo entornos de prueba que se borran a las 24 h, ver [demo.md](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/demo.md)). Sin definir, la API avisa en el log que corre en modo local. En modo local no arranca si hay tenants distintos de `local` y `demo` activos o con llaves no revocadas |
 | `FHN_RETENCION_DIAS` | `30` | Días que se guarda la respuesta completa de una clave de idempotencia y una entrega de webhook terminada (mínimo 7). La clave en sí no caduca |
 | `FHN_ROL` | `fhn_app` | Rol sin BYPASSRLS con el que corre cada transacción |
-| `FHN_CLAVE_CIFRADO` | — | 32 bytes en base64 para cifrar los secretos de los webhooks. Obligatoria en `alojado` |
+| `FHN_CLAVE_CIFRADO` | - | 32 bytes en base64 para cifrar los secretos de los webhooks. Obligatoria en `alojado` y `demo`; al arrancar con el dueño recifra los `plano:` de una instalación local anterior |
 | `PUERTO` / `FHN_HOST` | `8787` / `0.0.0.0` | Puerto e interfaz del proceso (dentro del contenedor). Sin Docker, `FHN_HOST=127.0.0.1` en tu equipo: ver «Sin Docker» en la [guía de la API](api.md#sin-docker) |
 | `FHN_DEMO` | — | `1`: crea el tenant de demostración con datos ficticios |
 | `FHN_PUERTO` | `8787` | Puerto publicado en 127.0.0.1 por `docker-compose.yml` (variable de Compose, no de la API) |
 | `FHN_PROXIES_DE_CONFIANZA` | `0` | Con un proxy (Caddy, nginx) delante de la API, la dirección del proxy (o varias, o rangos CIDR como `10.0.0.0/8`, separadas por comas): el límite de intentos usa la dirección de cada caja y no la del proxy. Un número de proxies (`1`) también sirve, pero solo si a la API se llega únicamente por el proxy (puerto publicado en `127.0.0.1`): si no, quien llegue directo elige su cubeta. Sin proxy, déjala en `0`: `X-Forwarded-For` lo escribe el cliente |
-| `FHN_IP_CLIENTE_CABECERA` | — | Cabecera con la dirección del cliente que pone tu proxy de confianza, p. ej. `Fly-Client-IP` en Fly.io. Tiene prioridad sobre `X-Forwarded-For`. Defínela solo si a la API se llega únicamente por ese proxy: cualquiera puede mandar la cabecera |
+| `FHN_IP_CLIENTE_CABECERA` | — | Cabecera con la dirección del cliente que pone tu proxy de confianza, p. ej. `Fly-Client-IP` en Fly.io. Tiene prioridad sobre `X-Forwarded-For` **solo si el socket viene de `FHN_IP_CLIENTE_REDES`**. Defínela solo si a la API se llega únicamente por ese proxy |
+| `FHN_IP_CLIENTE_REDES` | — | Direcciones o rangos CIDR de los proxies cuyo `FHN_IP_CLIENTE_CABECERA` se cree, separados por comas (p. ej. `10.0.0.0/8`). Sin esta variable, la cabecera se ignora y la dirección es la del socket: una API accesible directa no elige su cubeta |
 
 Las demás variables están en la [guía de la API](api.md#variables-de-entorno).
 

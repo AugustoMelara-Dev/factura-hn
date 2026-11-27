@@ -1,0 +1,47 @@
+# API local de un negocio. En todos los comandos indica los dos archivos:
+#   docker compose -f docker-compose.yml -f docker-compose.negocio.yml ...
+# Usa un proyecto y volumen nuevos; no reutilices el volumen del demo ni añadas docker-compose.dev.yml.
+# Suministra las variables exigidas en un .env local o en el entorno (no uses valores de la demostración).
+# Primer arranque: levanta solo db, crea el rol LOGIN fhn_api sin privilegios de dueño y asígnale su contraseña
+# con \password. Con FHN_MIGRAR_URL, prepara la base con `run --rm --build operador`. Luego levanta api.
+# La API solo recibe DATABASE_URL, con el rol fhn_api. Ver docs/autoalojamiento.md.
+name: factura-hn-negocio
+
+services:
+  db:
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD para la base del negocio}"
+  api:
+    environment:
+      FHN_DEMO: "0"
+      DATABASE_URL: &url-api "${DATABASE_URL:?define DATABASE_URL con el rol LOGIN de la API}"
+      FHN_MIGRAR_URL: ""
+      FHN_MIGRAR_AL_ARRANCAR: "0"
+      FHN_CLAVE_CIFRADO: &clave-cifrado "${FHN_CLAVE_CIFRADO:?define FHN_CLAVE_CIFRADO con 32 bytes aleatorios en base64}"
+      FHN_CONSOLA: &consola docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador
+  operador:
+    profiles: [operador]
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      DATABASE_URL: *url-api
+      FHN_MIGRAR_URL: "${FHN_MIGRAR_URL:-}"
+      FHN_MODO: local
+      FHN_DEMO: "0"
+      FHN_CLAVE_CIFRADO: *clave-cifrado
+      FHN_CONSOLA: *consola
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${FHN_MIGRAR_URL:?define FHN_MIGRAR_URL con el dueño de las tablas}"
+        exec factura-hn-api "$$@"
+      - factura-hn-api
+    command: ["migrar", "--preparar-local"]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true

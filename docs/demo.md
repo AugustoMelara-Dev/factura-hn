@@ -82,7 +82,7 @@ Con `FHN_MODO=demo` la API **no arranca** si:
   nunca la de un negocio. La hace el dueño de las tablas en una transacción que se revierte al final;
 - `FHN_DEMO=1` está definida (es la demostración del modo local, otra cosa);
 - no se dijo cómo saber la dirección de cada visitante: hay que definir `FHN_PROXIES_DE_CONFIANZA` o
-  `FHN_IP_CLIENTE_CABECERA` con un valor (vacías cuentan como no definidas; ver más abajo);
+  `FHN_IP_CLIENTE_CABECERA` **con** `FHN_IP_CLIENTE_REDES` (vacías cuentan como no definidas; ver más abajo);
 - alguna variable `FHN_DEMO_*` tiene un valor fuera de su rango.
 
 ## Variables de la API (`FHN_MODO=demo`)
@@ -107,7 +107,9 @@ propósito: con un proveedor que cobra el tráfico por GB y no tiene tope de gas
 | `FHN_DEMO_URL_MCP` | — | URL pública del MCP remoto sin el token, p. ej. `https://mcp.ejemplo.example/mcp`. Sin ella, la respuesta no trae `mcp` ni se crea su llave |
 | `FHN_DEMO_ORIGENES` | `https://augustomelara-dev.github.io` | Orígenes del navegador que pueden llamar a `POST /v1/demo/entornos` (CORS), separados por comas. Sin `*` ni rutas |
 | `FHN_DEMO_SECRETO` | aleatorio | Clave (32 caracteres o más) de la huella de la dirección que se guarda para el cupo por dirección. Sin ella, se genera una al arrancar (con aviso) y el cupo por dirección se reinicia en cada arranque |
-| `FHN_IP_CLIENTE_CABECERA` | — | Cabecera con la dirección del cliente que pone el proxy de confianza, p. ej. `Fly-Client-IP`. Nunca se cree por defecto |
+| `FHN_IP_CLIENTE_CABECERA` | — | Cabecera con la dirección del cliente que pone el proxy de confianza, p. ej. `Fly-Client-IP`. Solo se cree si el socket viene de `FHN_IP_CLIENTE_REDES` |
+| `FHN_IP_CLIENTE_REDES` | — | Redes (IP o CIDR) de los proxies cuyo `FHN_IP_CLIENTE_CABECERA` se cree. Sin ella, la cabecera se ignora (todos los visitantes tras el proxy comparten cubeta) |
+| `FHN_CLAVE_CIFRADO` | — | Obligatoria en `demo` y `alojado`: 32 bytes en base64. Cifra los secretos de webhook en reposo y permite recifrar los `plano:` de una base local anterior |
 
 La base no guarda la dirección de nadie: solo una huella (HMAC-SHA256 con `FHN_DEMO_SECRETO`) para contar los
 entornos por dirección, y se borra con el entorno.
@@ -225,7 +227,7 @@ demás. Sin eso, todo lo que llega del MCP cuenta como una sola dirección.
 | `FHN_MCP_MAX_CUERPO` | `65536` | Bytes de un cuerpo (413) |
 | `FHN_MCP_MAX_RESULTADO` | `65536` | Caracteres del resultado de una herramienta; más largo, se recorta con un aviso |
 | `FHN_MCP_SOLO_URL` | — | `1`: solo la URL personal, sin `Authorization: Bearer` |
-| `FHN_PROXIES_DE_CONFIANZA`, `FHN_IP_CLIENTE_CABECERA` | `0`, — | Igual que en la API |
+| `FHN_PROXIES_DE_CONFIANZA`, `FHN_IP_CLIENTE_CABECERA`, `FHN_IP_CLIENTE_REDES` | `0`, —, — | Igual que en la API: la cabecera solo se cree desde las redes de confianza |
 
 Los flujos SSE llevan un latido cada 15 segundos, por debajo del corte por inactividad de los proxies. Un cliente
 que pierde la conexión vuelve a pedir el flujo con `Last-Event-ID` y recibe lo que se perdió (los últimos 200
@@ -262,12 +264,15 @@ repositorio. Lo esencial:
   (`FHN_API_URL=http://<app-api>.internal:8787`), que es solo IPv6: la API escucha en `::` (`FHN_HOST`). No por
   Flycast: ahí la solicitud pasa por el proxy de Fly, que pondría su propio `Fly-Client-IP` con la dirección del MCP.
 - **Dirección del cliente.** El proxy de Fly pone la dirección del cliente en `Fly-Client-IP`. En el MCP:
-  `FHN_IP_CLIENTE_CABECERA=Fly-Client-IP` y `FHN_PROXIES_DE_CONFIANZA=0`. En la API:
-  `FHN_IP_CLIENTE_CABECERA=Fly-Client-IP` y `FHN_PROXIES_DE_CONFIANZA=<red privada de la organización>/48` (por
-  ejemplo `fdaa:0:1a2b::/48`, los tres primeros grupos de `fly ips private`). Un rango y no la dirección de la
-  máquina del MCP, porque esa cambia cuando la máquina se recrea. Así las solicitudes públicas cuentan por
-  `Fly-Client-IP` y las del MCP, por el `X-Forwarded-For` que pone el MCP. Ojo: dentro de la red privada,
-  cualquier máquina de la organización puede poner esas cabeceras; usa una organización sin otras aplicaciones.
+  `FHN_IP_CLIENTE_CABECERA=Fly-Client-IP`, `FHN_IP_CLIENTE_REDES=<red privada de la organización>/48` y
+  `FHN_PROXIES_DE_CONFIANZA=0`. En la API: `FHN_IP_CLIENTE_CABECERA=Fly-Client-IP`,
+  `FHN_IP_CLIENTE_REDES=<red privada de la organización>/48` y
+  `FHN_PROXIES_DE_CONFIANZA=<red privada de la organización>/48` (por ejemplo `fdaa:0:1a2b::/48`, los tres
+  primeros grupos de `fly ips private`). Un rango y no la dirección de la máquina del MCP, porque esa cambia
+  cuando la máquina se recrea. La cabecera de cliente solo se cree si el socket viene de esas redes. Así las
+  solicitudes públicas cuentan por `Fly-Client-IP` y las del MCP, por el `X-Forwarded-For` que pone el MCP. Ojo:
+  dentro de la red privada, cualquier máquina de la organización puede poner esas cabeceras; usa una organización
+  sin otras aplicaciones.
 - **Base, sin credenciales de dueño en el servidor.** La API en Fly solo tiene `DATABASE_URL` con su rol
   (`fhn_api`) y arranca con `FHN_MIGRAR_AL_ARRANCAR=0`: no migra, exige que el esquema esté al día y que su rol no
   sea dueño de las tablas, superusuario ni `BYPASSRLS`. La migración (`factura-hn-api migrar`, con `FHN_MODO=demo`

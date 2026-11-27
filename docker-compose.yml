@@ -1,24 +1,11 @@
-# factura-hn local: API + PostgreSQL en el establecimiento del negocio (Art. 47).
+# Demostración local de factura-hn (CAI ficticio). Sin contraseñas: no usar este proyecto ni su volumen con datos reales.
 #   docker compose up -d --build --wait
-# La consola del operador se invoca con `docker compose exec api factura-hn-api <comando>` (ayuda: … ayuda).
-# La llave admin de tu negocio (tenant «local») no sale en el log: créala en tu terminal con
-#   docker compose exec api factura-hn-api llave crear local --rol admin --nombre Administración
 # Las llaves del demo (CAI ficticio, sin validez fiscal) salen una vez en el log (docker compose logs api); otra
 # llave de caja del demo: docker compose exec api factura-hn-api demo llave
-# La API escucha solo en 127.0.0.1:8787 (otro puerto: FHN_PUERTO=8788 docker compose up …). Postgres no publica
-# su puerto: solo la API lo alcanza, por la red interna de Compose (sin contraseñas en el repo). Para desarrollo
-# y pruebas, docker-compose.dev.yml publica la base en 127.0.0.1:54329. Para producción usa contraseñas y TLS
-# (ver docs/autoalojamiento.md).
-#
-# Por qué `trust` aquí (sin contraseña): la base no publica ningún puerto y solo la alcanzan los contenedores de
-# este proyecto, en su red interna; la API solo escucha en 127.0.0.1. Quien puede llegar a la base ya puede correr
-# `docker compose exec` en este equipo, y con eso entraría igual con o sin contraseña. Así `docker compose up -d
-# --build --wait` funciona sin crear nada antes. Por la misma razón FHN_MIGRAR_URL se queda en el entorno de la API:
-# con trust, quitarla no le quita a ese proceso el acceso como dueño. Lo que sí protege: la API atiende como
-# fhn_api (sin permisos de dueño ni BYPASSRLS) y cierra la conexión del dueño al terminar de migrar. En un equipo
-# compartido o en un servidor, pasa a contraseñas con un docker-compose.override.yml y un .env que no se versiona
-# (docs/autoalojamiento.md, «Contraseña de la base»): ahí DATABASE_URL lleva la de fhn_api y la del dueño queda solo
-# en FHN_MIGRAR_URL. Ni .env ni docker-compose.override.yml entran en la imagen (.dockerignore).
+# La API solo se publica en 127.0.0.1; PostgreSQL no publica su puerto. Los procesos que llegan a la red
+# interna pueden usar el rol dueño sin contraseña, aunque la API atiende como fhn_api.
+# docker-compose.dev.yml abre PostgreSQL en loopback solo para pruebas.
+# Para un negocio, usa además -f docker-compose.negocio.yml (proyecto y volumen distintos, con contraseñas).
 services:
   db:
     image: postgres:16-alpine
@@ -43,15 +30,12 @@ services:
     environment:
       # La API corre como fhn_api: un rol LOGIN que no es dueño de las tablas ni superusuario. Al arrancar, la
       # migración lo crea (sin contraseña: dentro de Compose rige trust) y le concede el rol de la aplicación.
-      # Con contraseñas (docker-compose.override.yml), define las DOS URL, cada una con su contraseña, y crea
-      # fhn_api con la suya antes: ver «Poner en marcha un negocio» y «Actualizar» en docs/autoalojamiento.md.
       DATABASE_URL: postgres://fhn_api@db:5432/factura_hn
       # Dueño de las tablas: solo para migrar y preparar el modo local al arrancar, y para la consola (factura-hn-api).
       # Debe ser otro usuario que el de DATABASE_URL; si no, la API no arranca.
       FHN_MIGRAR_URL: postgres://postgres@db:5432/factura_hn
       FHN_MODO: local
-      # Tenant «demo» aparte, con CAI FICTICIO (sin validez fiscal). El tenant «local» del negocio queda limpio.
-      # Pon "0" en un negocio real para no crearlo.
+      # Tenant «demo» aparte, con CAI FICTICIO (sin validez fiscal).
       FHN_DEMO: "1"
     ports:
       - "127.0.0.1:${FHN_PUERTO:-8787}:8787"

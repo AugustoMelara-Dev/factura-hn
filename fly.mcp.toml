@@ -1,6 +1,6 @@
 # MCP remoto de la demostración pública en Fly.io (`factura-hn-mcp http`). Guía paso a paso: docs/despliegue-demo.md.
 #   fly deploy -c fly.mcp.toml --ha=false        (desde la raíz del repositorio, después de la API; una sola máquina)
-# No tiene secretos ni credenciales de la base: llama a la API con la llave de cada conexión.
+# Sin credenciales de la base: llama a la API con la llave de cada conexión.
 app = "factura-hn-demo-mcp"
 primary_region = "iad"
 kill_signal = "SIGTERM"
@@ -16,9 +16,12 @@ kill_timeout = "15s"
   FHN_API_URL = "http://factura-hn-demo-api.internal:8787"
   FHN_MCP_PUERTO = "8788"
   FHN_MCP_HOST = "0.0.0.0"
-  # Delante solo está el proxy de Fly: la dirección del visitante es la de esta cabecera.
+  # Indica las redes de los proxies que reemplazan esta cabecera mediante FHN_IP_CLIENTE_REDES de la instalación.
+  # Sin redes explícitas se ignora Fly-Client-IP y los visitantes tras un mismo proxy comparten cupo.
   FHN_IP_CLIENTE_CABECERA = "Fly-Client-IP"
   FHN_PROXIES_DE_CONFIANZA = "0"
+  # Este despliegue público usa las URL personales emitidas por la API de la demo.
+  FHN_MCP_SOLO_URL = "1"
   NODE_OPTIONS = "--max-old-space-size=384"
   # Los límites FHN_MCP_* quedan en sus valores por defecto (docs/demo.md), pensados para 512 MB.
 

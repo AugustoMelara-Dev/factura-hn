@@ -105,6 +105,7 @@ historial de la terminal). Se pasan con un archivo temporal **fuera del reposito
 ```bash
 umask 077                                                       # el archivo, solo para ti
 printf 'FHN_DEMO_SECRETO=%s\n' "$(openssl rand -hex 32)" > ~/demo.env
+printf 'FHN_CLAVE_CIFRADO=%s\n' "$(openssl rand -base64 32)" >> ~/demo.env
 printf 'SUPABASE_CA=%s\n' "$(base64 -w0 prod-ca-2021.crt)" >> ~/demo.env   # en macOS: base64 -i prod-ca-2021.crt
 ${EDITOR:-nano} ~/demo.env                                      # agrega DATABASE_URL=… pegándola desde tu gestor
 fly secrets import -a factura-hn-demo-api --stage < ~/demo.env
@@ -114,6 +115,7 @@ rm ~/demo.env
 - `DATABASE_URL`: la del rol `fhn_api` (paso 1.5). Es la única credencial de la base que tiene Fly.
 - `FHN_DEMO_SECRETO`: 32 bytes al azar. Firma la huella de la dirección de cada visitante; si cambia, el cupo de
   entornos por dirección vuelve a empezar. Nadie necesita verla.
+- `FHN_CLAVE_CIFRADO`: 32 bytes en base64. El servidor exige una clave al arrancar en modo demo.
 - `SUPABASE_CA`: el certificado en base64. Fly lo escribe en `/app/supabase-ca.crt` al arrancar cada máquina (la
   sección `[[files]]` de `fly.api.toml`).
 - `FHN_MIGRAR_URL` **no** va. La API arranca con `FHN_MIGRAR_AL_ARRANCAR=0` (en `fly.api.toml`): no migra ni tiene
@@ -137,9 +139,12 @@ unset FHN_MIGRAR_URL
 
 `migrar` crea o actualiza las tablas y el rol `fhn_app` y se lo concede a `fhn_api` (de `DATABASE_URL` solo lee el
 nombre del rol: no lleva contraseña ni se conecta). Les quita a `PUBLIC`, `anon`, `authenticated` y `service_role`
-los permisos sobre las tablas y funciones de factura-hn. Con `FHN_MODO=demo`, además, **se niega a terminar** si la
+los permisos sobre las tablas y funciones de factura-hn. Con `FHN_MODO=demo`, **se niega a migrar** si la
 base tiene datos que no son de la demostración (un tenant de producción, un CAI real, un tenant que no es un entorno
 de prueba). Debe terminar con «Esquema al día. La base es solo de la demostración.».
+
+Para habilitar el despliegue automático, protege `main`, configura revisores obligatorios para el entorno
+`demo` en GitHub y establece la variable del repositorio `DESPLEGAR_DEMO=true`.
 
 ### Desplegar
 
@@ -176,7 +181,9 @@ fly secrets set -a factura-hn-demo-api FHN_PROXIES_DE_CONFIANZA='fdaa:0:1a2b::/4
 No es un secreto; va con `fly secrets` para no publicar la red de tu organización en el repositorio. Sin este paso
 todo funciona, pero los intentos con tokens falsos que llegan por el MCP cuentan como de una sola dirección. Con él,
 la API cree el `X-Forwarded-For` del MCP (la dirección del visitante) solo si la solicitud viene de ese rango, que
-debe ser solo tuyo (sección 2); las que llegan de internet usan `Fly-Client-IP`, que pone el proxy de Fly.
+debe ser solo tuyo (sección 2). Configura `FHN_IP_CLIENTE_REDES` en la API y en MCP con las redes verificadas
+de los proxies que reemplazan `Fly-Client-IP`. Sin esa lista se usa la dirección del socket. Si usas un dominio
+MCP personalizado, configura también `FHN_DEMO_MCP_ORIGEN` para las comprobaciones de CI.
 
 ## 5. Comprobar
 
