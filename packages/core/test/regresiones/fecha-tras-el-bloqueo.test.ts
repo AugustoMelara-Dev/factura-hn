@@ -5,7 +5,8 @@
  *
  * Antes, `emitir` leía el reloj antes de abrir la transacción: una caja que empezaba a las 23:59:59 del último día y
  * esperaba el bloqueo confirmaba el documento ya vencida la autorización, con la fecha del día anterior. Lo encontró
- * el modelo TLA+ de correlativos (verificacion/tla/Correlativos.tla, variante «instante»).
+ * el modelo TLA+ de correlativos (verificacion/tla/Correlativos.tla); ese comportamiento sigue en el modelo como
+ * la variante Correlativos_mut_reloj_antes_del_bloqueo.
  */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
