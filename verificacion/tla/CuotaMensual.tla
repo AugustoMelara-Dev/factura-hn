@@ -15,7 +15,7 @@
 (* transacción; otro UPSERT de la misma fila espera y después ve el valor  *)
 (* confirmado. Cada solicitud emite en su propia serie (cajas distintas),  *)
 (* así que el candado de la serie no las ordena. El mes sale de la fecha   *)
-(* de emisión, tomada del reloj antes de abrir la transacción.             *)
+(* de emisión, que emitir toma del reloj con la serie ya bloqueada.        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -67,13 +67,11 @@ Soltar(s) == /\ fila' = [x \in Meses |-> IF fila[x] = s THEN Nadie ELSE fila[x]]
              /\ candadoDemo' = IF candadoDemo = s THEN Nadie ELSE candadoDemo
 Revertir(s) == Ir(s, "listo") /\ Soltar(s)
 
-\* El reloj se lee antes de la transacción (la fecha de emisión fija el mes).
 Empezar(s) ==
   /\ pc[s] = "listo" /\ intentos[s] < MaxIntentos
-  /\ mesDe' = [mesDe EXCEPT ![s] = mes]
   /\ intentos' = [intentos EXCEPT ![s] = @ + 1]
   /\ Ir(s, "candado")
-  /\ UNCHANGED <<mes, uso, docs, fila, candadoDemo, valor, caidas>>
+  /\ UNCHANGED <<mes, uso, docs, fila, candadoDemo, mesDe, valor, caidas>>
 
 \* BEGIN; en demo: pg_advisory_xact_lock('fhn-api-demo-life:' || tenant).
 Candado(s) ==
@@ -82,11 +80,13 @@ Candado(s) ==
   /\ Ir(s, "documento")
   /\ UNCHANGED <<mes, uso, docs, fila, mesDe, valor, intentos, caidas>>
 
-\* emitir: bloqueo de la serie (propia), INSERT del documento y de api_idempotencia (sin confirmar).
+\* emitir: bloqueo de la serie (propia), lectura del reloj (la fecha de emisión fija el mes), INSERT del documento
+\* y de api_idempotencia (sin confirmar).
 Documento(s) ==
   /\ pc[s] = "documento"
+  /\ mesDe' = [mesDe EXCEPT ![s] = mes]
   /\ Ir(s, "uso")
-  /\ UNCHANGED <<mes, uso, docs, fila, candadoDemo, mesDe, valor, intentos, caidas>>
+  /\ UNCHANGED <<mes, uso, docs, fila, candadoDemo, valor, intentos, caidas>>
 
 \* UPSERT ... RETURNING documentos.
 Uso(s) ==
@@ -131,7 +131,7 @@ Spec == Init /\ [][Next]_vars
 
 Vista ==
   <<mes, uso, docs, fila, candadoDemo, pc, intentos, caidas,
-    [s \in Solicitudes |-> IF pc[s] = "listo" THEN 0 ELSE mesDe[s]],
+    [s \in Solicitudes |-> IF pc[s] \in {"listo", "candado", "documento"} THEN 0 ELSE mesDe[s]],
     [s \in Solicitudes |-> IF pc[s] \in {"revisar", "confirmar"} THEN valor[s] ELSE 0]>>
 
 (******************************* Invariantes *******************************)
