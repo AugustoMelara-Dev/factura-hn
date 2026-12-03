@@ -1,0 +1,11 @@
+Modelo: Idempotencia.tla   Configuración: Idempotencia.cfg
+Esperado: sin violaciones (espacio de estados agotado)
+Obtenido: cumple   Estados generados: 21069   Estados distintos: 7753   Diámetro: 24   Tiempo: 3.1 s
+
+--- Resumen de TLC ---
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 12 and seed 8822172872281818239 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 16092] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Model checking completed. No error has been found.
+21069 states generated, 7753 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 24.
+Finished in 02s at (2026-12-03 15:24:34)

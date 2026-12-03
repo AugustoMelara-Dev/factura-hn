@@ -1,10 +1,10 @@
 # Conversión a letras (letras.ts): analizador independiente
-Fecha: 2026-12-03T20:52:09.052Z
+Fecha: 2026-12-03T21:22:57.493Z
 
 Autocomprobación: el analizador rechaza 15 textos mal formados (UNO, UN MIL, CIENTO solo, falta de DE, etc.).
 Exhaustivo: enteros 0…999 999 → 1000000 casos.
 Combinaciones de bloques difíciles (billones × millones × miles × unidades): 29624 casos.
-Total: 1270325 casos en 22.5 s; 0 con error.
+Total: 1270325 casos en 19.8 s; 0 con error.
 Ejemplos:
   0 → CERO LEMPIRAS CON 00/100
   100 → UN LEMPIRA CON 00/100

@@ -54,3 +54,4 @@ verificacion/herramientas/
 verificacion/tla/states/
 verificacion/tla/**/*_TTrace_*
 !verificacion/resultados/*.txt
+!verificacion/resultados/tlc/*.txt
