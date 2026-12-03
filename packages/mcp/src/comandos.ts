@@ -9,12 +9,12 @@ import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { fechaHonduras, identificadorDe, registrarAutorizacion, validarNuevaAutorizacion, type AutorizacionCAI, type Problema } from 'factura-hn';
+import { fechaHonduras, identificadorDe, registrarAutorizacion, validarNuevaAutorizacion, type AutorizacionCAI } from 'factura-hn';
 import { AlmacenSQLite } from '@factura-hn/sqlite';
 import { BackendApi, caisDeBase, clavesSQLite, ErrorBackend, registrarCAIEnAlmacen, type ResultadoRegistroCAI } from './backend';
 import { autorizacionesDemo, EMISOR_DEMO, esCAIDemo, LEYENDA_PRUEBA } from './demo';
 import { plantillaEmisor } from './emisor';
-import { conSolucion } from './soluciones';
+import { lineaProblema, problemasConSolucion } from './soluciones';
 import { versionPaquete } from './version';
 
 export interface Salida {
@@ -123,15 +123,6 @@ Variables del servidor:
                                      aceptados. Las demás variables FHN_MCP_* están en la guía.
 
 Guía: https://github.com/AugustoMelara-Dev/factura-hn/tree/main/packages/mcp#readme`;
-
-/** Lista de problemas con qué hacer y su enlace, para la consola. */
-function listaProblemas(e: ErrorBackend): string {
-  const problemas: Problema[] = e.errores.length ? e.errores : [{ codigo: e.codigo, mensaje: e.message }];
-  return problemas
-    .map(conSolucion)
-    .map((p) => `- [${p.codigo}] ${p.mensaje}${p.campo ? ` (${p.campo})` : ''}\n  Qué hacer: ${p.solucion}\n  Guía: ${p.guia}`)
-    .join('\n');
-}
 
 /** Si la base tiene algún CAI real (en autorizaciones o documentos), no es de prueba: no se toca. */
 function exigirBasePrueba(db: Parameters<typeof caisDeBase>[0], ruta: string) {
@@ -329,7 +320,7 @@ async function registrarCai(args: string[], c: Contexto, s: Salida): Promise<num
     }
   } catch (e) {
     if (e instanceof ErrorBackend) {
-      s.err(`No se registró el CAI (${e.codigo}):\n${listaProblemas(e)}`);
+      s.err(`No se registró el CAI (${e.codigo}):\n${problemasConSolucion(e).map(lineaProblema).join('\n')}`);
       return 1;
     }
     throw e;

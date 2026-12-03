@@ -94,3 +94,11 @@ export function solucionPara(p: Pick<Problema, 'codigo' | 'campo'>): string {
 
 /** El problema con su solución y su enlace, para el resultado de la herramienta. */
 export const conSolucion = (p: Problema) => ({ ...p, solucion: solucionPara(p), guia: enlaceGuia(p.codigo) });
+
+/** Los problemas de un error (o el error mismo, si no trae lista), cada uno con su solución y su enlace. */
+export const problemasConSolucion = (e: { codigo: string; message: string; errores: Problema[] }) =>
+  (e.errores.length ? e.errores : [{ codigo: e.codigo, mensaje: e.message }]).map(conSolucion);
+
+/** Un problema con su solución, como línea de la lista que se muestra al usuario. */
+export const lineaProblema = (p: ReturnType<typeof conSolucion>) =>
+  `- [${p.codigo}] ${p.mensaje}${p.campo ? ` (${p.campo})` : ''}\n  Qué hacer: ${p.solucion}\n  Guía: ${p.guia}`;
