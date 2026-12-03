@@ -397,12 +397,15 @@ export async function emitirConOriginal(
   const ids = [id];
   if (idOriginal) ids.push(idOriginal);
   if (numeroParaCompletar) ids.push(identificadorDeNumero(numeroParaCompletar));
-  // Un solo instante para toda la emisión: validación, elección de autorización y documento usan la misma fecha.
-  const ahora = (config.opciones?.reloj ?? (() => new Date()))();
-  const opciones: OpcionesDocumento = { ...config.opciones, reloj: () => ahora };
-  const hoy = hoyHonduras(opciones);
+  const reloj = config.opciones?.reloj ?? (() => new Date());
   return config.almacen.transaccion(async (tx) => {
     const series = await bloquearSeries(tx, ids);
+    // Un solo instante para toda la emisión: validación, elección de autorización y documento usan la misma fecha.
+    // Se lee con la serie ya bloqueada: la espera por otra caja puede cruzar la medianoche del último día de la
+    // autorización (Art. 62), y con la hora de antes de esperar se confirmaría un documento ya vencida.
+    const ahora = reloj();
+    const opciones: OpcionesDocumento = { ...config.opciones, reloj: () => ahora };
+    const hoy = hoyHonduras(opciones);
     const serie = series.get(id)!;
     // Art. 43 (C L.1992-1996): los documentos se archivan «de forma ordenada, cronológica». Como el
     // correlativo ordena el archivo, la fecha de un documento válido no puede ser anterior a la del último
@@ -488,6 +491,16 @@ export async function emitirConOriginal(
     );
     if (config.libroContable) await config.libroContable.registrarEmision(doc, tx);
     if (config.alEmitir) await config.alEmitir(doc, tx);
+    // Lo que va después del bloqueo de la serie (libro contable, alEmitir) también puede esperar a otra transacción.
+    // Si en esa espera venció la autorización, se revierte: nada se confirma después de su fecha límite (Art. 62).
+    const alConfirmar = hoyHonduras({ reloj });
+    if (alConfirmar > eleccion.autorizacion.fechaLimiteEmision) {
+      throw error(
+        'AUTORIZACION_VENCIDA',
+        `La autorización ${eleccion.autorizacion.cai} venció (fecha límite ${eleccion.autorizacion.fechaLimiteEmision}) ` +
+          'mientras se emitía el documento (Art. 62). El número no se consumió: vuelve a emitir con una autorización vigente.',
+      );
+    }
     return doc;
   });
 }
