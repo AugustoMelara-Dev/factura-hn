@@ -91,6 +91,7 @@ const app = crearApp({
   rol: ROL_POR_DEFECTO,
   cofre: new CofreSecretos(randomBytes(32).toString('base64')),
   limiteSolicitudes: { porSegundo: 1_000_000, rafaga: 1_000_000 },
+  limiteTenantSolicitudes: { porSegundo: 1_000_000, rafaga: 1_000_000 },
   registrar: (m, e) => console.error(m, e instanceof Error ? e.message : (e ?? '')),
 });
 const servidor = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
