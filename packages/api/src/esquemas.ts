@@ -52,8 +52,6 @@ const Documentacion = z.string().optional().openapi({
 export const Problema = z
   .object({ codigo: z.string(), mensaje: z.string(), campo: z.string().optional(), solucion: Solucion, documentacion: Documentacion })
   .openapi('Problema');
-/** Alias de `Problema`, de cuando el esquema base no declaraba la guía. */
-export const ProblemaConGuia = Problema;
 
 export const ErrorRespuesta = z
   .object({
@@ -70,7 +68,7 @@ export const ErrorRespuesta = z
         example: '0b6f9c3e-6a1d-4f7e-9a51-2f3c8d7e1a42',
       }),
     }),
-    errores: z.array(ProblemaConGuia).optional().openapi({ description: 'En 400 y 422: la lista completa, cada uno con su código y campo.' }),
+    errores: z.array(Problema).optional().openapi({ description: 'En 400 y 422: la lista completa, cada uno con su código y campo.' }),
     advertencias: z.array(Problema).optional(),
   })
   .openapi('Error');
@@ -263,7 +261,6 @@ export const pagina = <T extends z.ZodTypeAny>(nombre: string, elemento: T) =>
   });
 
 export const RespuestaEmisor = z.object({ emisor: EmisorGuardado }).openapi('RespuestaEmisor');
-export const RespuestaAutorizacion = z.object({ autorizacion: Autorizacion }).openapi('RespuestaAutorizacion');
 /** Al registrar: la autorización y sus avisos (p. ej. `AVISO_VIGENCIA_MAYOR_1_ANIO`, Art. 62). No impiden el registro. */
 export const RespuestaAutorizacionNueva = z
   .object({ autorizacion: Autorizacion, advertencias: z.array(Problema) })
@@ -391,7 +388,7 @@ export const Sesion = z
     documentosDelMes: z.number().int().nullable().openapi({ description: 'Documentos emitidos este mes por todo el tenant. Solo para llaves admin; null para una llave de caja.' }),
     limiteMensual: z.number().int().nullable(),
     puedeEmitir: z.boolean().openapi({ description: 'Con esta llave ya se puede emitir una factura (tipo 01).' }),
-    pendientes: z.array(ProblemaConGuia).openapi({ description: 'Lo que falta para emitir una factura, con su solución.' }),
+    pendientes: z.array(Problema).openapi({ description: 'Lo que falta para emitir una factura, con su solución.' }),
   })
   .openapi('Sesion');
 export const RespuestaSesion = z.object({ sesion: Sesion }).openapi('RespuestaSesion');

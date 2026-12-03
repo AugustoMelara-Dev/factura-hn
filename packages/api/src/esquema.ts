@@ -893,8 +893,6 @@ export async function exigirEsquemaApi(pool: pg.Pool, rol = ROL_POR_DEFECTO, con
 
 /** Días que se guarda la copia completa de una respuesta idempotente y una entrega terminada. */
 export const RETENCION_POR_DEFECTO = 30;
-/** Mínimo que aplica la base, aunque se pida menos. */
-export const RETENCION_MINIMA = 7;
 
 /**
  * Mantenimiento de retención (`fhn_api_mantenimiento`), como el rol de la aplicación. Compacta las claves de

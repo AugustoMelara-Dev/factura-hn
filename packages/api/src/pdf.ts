@@ -105,5 +105,3 @@ export function crearCachePDF(o: OpcionesCachePDF = {}) {
     estadisticas: (): EstadisticasCachePDF => ({ renders, hits, misses, entradas: cache.size, bytes, enVuelo: enVuelo.size }),
   };
 }
-
-export type CachePDF = ReturnType<typeof crearCachePDF>;

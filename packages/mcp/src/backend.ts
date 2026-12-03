@@ -14,7 +14,6 @@ import {
   fechaHonduras,
   libroVentas as libroVentasNucleo,
   identificadorDe,
-  renderizarTexto,
   registrarAutorizacion,
   validarAutorizacion,
   type AlmacenFiscal,
@@ -475,5 +474,3 @@ function traducir(e: unknown): unknown {
   }
   return e;
 }
-
-export { renderizarTexto };
