@@ -32,10 +32,12 @@ const Texto = (max = 300) => z.string().max(max);
 /**
  * Sin caracteres de control (salvo tabulador y saltos de línea), como TEXTO_CARACTER_NO_PERMITIDO del núcleo. Para
  * los textos que van directo a la base sin pasar por el núcleo (nombre de la llave, URL del webhook): Postgres no
- * guarda U+0000. Los del documento y el emisor los revisa el núcleo, con su código propio (422).
+ * guarda U+0000 ni una mitad suelta de un par sustituto UTF-16 en jsonb (la bitácora). Un par completo (un emoji)
+ * sí se acepta. Los del documento y el emisor los revisa el núcleo, con su código propio (422).
  */
-const SIN_CONTROL = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]*$/;
-const MENSAJE_SIN_CONTROL = 'No puede tener caracteres de control (de ellos solo se permiten el tabulador y los saltos de línea).';
+const SIN_CONTROL = /^(?:[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]|[\ud800-\udbff][\udc00-\udfff])*$/;
+const MENSAJE_SIN_CONTROL =
+  'No puede tener caracteres de control (de ellos solo se permiten el tabulador y los saltos de línea) ni mitades sueltas de un par sustituto UTF-16.';
 
 const Solucion = z.string().optional().openapi({ description: 'Qué hacer para resolverlo, si se conoce.' });
 const Documentacion = z.string().optional().openapi({
