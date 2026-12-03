@@ -37,6 +37,10 @@ it('la misma app sirve los bytes propios de cada tenant para un mismo número de
   const pool = {
     connect: async () => ({
       query: async (sql: string, parametros: unknown[] = []) => {
+        // Apertura de la transacción en un solo viaje: BEGIN; SET LOCAL ROLE …; set_config del tenant.
+        if (/^BEGIN(?: ISOLATION LEVEL REPEATABLE READ READ ONLY)?; SET LOCAL ROLE \w+; SELECT set_config\('factura_hn\.tenant', '[^']*', true\)$/.test(sql)) {
+          return { rows: [] };
+        }
         switch (sql) {
           case 'SELECT * FROM fhn_api_autenticar($1)': {
             const caso = casos.find(({ prefijo }) => prefijo === parametros[0]);

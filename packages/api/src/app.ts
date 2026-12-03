@@ -1422,10 +1422,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         [tx.tenant, clave, ambito],
       )).rows[0];
 
-      const previa = await enTenant(c, buscarPrevia, false);
+      // Una sola lectura previa: la respuesta ya guardada de esta clave o, si no hay, el emisor.
+      const { previa, emisor } = await enTenant(c, async (tx) => {
+        const p = await buscarPrevia(tx);
+        return { previa: p, emisor: p ? null : await leerEmisor(tx) };
+      }, false);
       if (previa) return repetir(previa);
-
-      const emisor = await enTenant(c, leerEmisor, false);
       if (!emisor) throw new ErrorApi(409, 'SIN_EMISOR', 'Registra primero el emisor (POST /v1/emisores).');
       const { direccionesEstablecimiento, ...datosEmisor } = emisor.datos;
       const emisorDoc: EmisorCore = {
@@ -1469,18 +1471,18 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
             }
             const tx = comoTransaccionPostgres(t);
             respuesta = { documento: doc };
-            const r = await tx.consulta(
-              'INSERT INTO api_idempotencia (tenant, punto, clave, huella, codigo, respuesta) VALUES ($1, $2, $3, $4, 201, $5) ON CONFLICT DO NOTHING',
-              [tx.tenant, ambito, clave, huella, JSON.stringify(respuesta)],
-            );
-            // Otra solicitud con la misma clave ganó la carrera: se revierte esta emisión (el número no se consume).
-            if (r.rowCount === 0) throw CONFLICTO;
+            // La clave y el uso del mes en una sentencia: el uso solo sube si la clave entró.
             const mes = doc.fechaEmision.slice(0, 7);
             const uso = await tx.consulta<{ documentos: number }>(
-              `INSERT INTO api_uso (tenant, mes, documentos) VALUES ($1, $2, 1)
+              `WITH clave AS (
+                 INSERT INTO api_idempotencia (tenant, punto, clave, huella, codigo, respuesta) VALUES ($1, $2, $3, $4, 201, $5)
+                 ON CONFLICT DO NOTHING RETURNING tenant)
+               INSERT INTO api_uso (tenant, mes, documentos) SELECT tenant, $6, 1 FROM clave
                ON CONFLICT (tenant, mes) DO UPDATE SET documentos = api_uso.documentos + 1 RETURNING documentos`,
-              [tx.tenant, mes],
+              [tx.tenant, ambito, clave, huella, JSON.stringify(respuesta), mes],
             );
+            // Otra solicitud con la misma clave ganó la carrera: se revierte esta emisión (el número no se consume).
+            if (uso.rowCount === 0) throw CONFLICTO;
             // El entorno demo tiene un cupo de por vida. Suma también los meses de entornos ya existentes.
             const usados = demo && s.limiteMensual !== null
               ? await usoTotalDemo(tx)
