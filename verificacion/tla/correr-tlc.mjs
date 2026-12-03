@@ -18,7 +18,10 @@ const RESULTADOS = join(aqui, '..', 'resultados');
 /** Qué se espera de cada corrida. `objetivo`: invariante o propiedad que el contraejemplo debe violar. */
 export const CORRIDAS = [
   { modelo: 'Correlativos', cfg: 'Correlativos', esperado: 'cumple' },
-  { modelo: 'Correlativos', cfg: 'Correlativos_instante', esperado: 'viola', objetivo: 'ConfirmadoDentroDelLimite', observacion: true },
+  { modelo: 'Correlativos', cfg: 'Correlativos_mut_reloj_antes_del_bloqueo', esperado: 'viola', objetivo: 'ConfirmadoDentroDelLimite' },
+  { modelo: 'Correlativos', cfg: 'Correlativos_mut_sin_revision_final', esperado: 'viola', objetivo: 'ConfirmadoDentroDelLimite' },
+  { modelo: 'Correlativos', cfg: 'Correlativos_sin_vigencia_con_revision', esperado: 'cumple' },
+  { modelo: 'Correlativos', cfg: 'Correlativos_sin_cronologia', esperado: 'cumple' },
   { modelo: 'Correlativos', cfg: 'Correlativos_sin_bloqueo_con_unico', esperado: 'cumple' },
   { modelo: 'Correlativos', cfg: 'Correlativos_mut_sin_bloqueo', esperado: 'viola', objetivo: 'SinDuplicados' },
   { modelo: 'Correlativos', cfg: 'Correlativos_mut_serie_retrocede', esperado: 'viola', objetivo: 'SerieNoRetrocede' },

@@ -6,11 +6,15 @@
 (* Grano: el de las transacciones reales de packages/core/src/emision.ts   *)
 (* (emitirConOriginal, elegirAutorizacion, anular,                          *)
 (* registrarAutorizacionConAvisos) y packages/postgres/src/index.ts:       *)
-(*   reloj() fuera de la transacción  -> BEGIN                             *)
-(*   -> SELECT ... FROM fhn_series ... FOR UPDATE (bloquearSerie)          *)
+(*   BEGIN -> SELECT ... FROM fhn_series ... FOR UPDATE (bloquearSerie)    *)
+(*   -> reloj() con la serie ya bloqueada                                  *)
 (*   -> FECHA_ANTERIOR_AL_ULTIMO -> SELECT fhn_autorizaciones              *)
 (*   -> elegirAutorizacion -> INSERT fhn_documentos + UPSERT fhn_series    *)
+(*   -> libro contable y alEmitir (pueden esperar a otras transacciones)   *)
+(*   -> se relee el reloj: si venció la autorización, ROLLBACK             *)
 (*   -> COMMIT.                                                            *)
+(* La segunda lectura del reloj y el COMMIT forman un solo paso atómico:   *)
+(* la latencia del propio COMMIT (fsync) es el piso físico y no se modela. *)
 (* Aislamiento READ COMMITTED (el de BEGIN sin opciones): cada lectura ve  *)
 (* lo confirmado en ese momento; las escrituras de una transacción solo se *)
 (* ven al confirmar. Una caída del proceso o de la base en cualquier punto *)
@@ -36,7 +40,9 @@ CONSTANTS
   ReservaEnLaMismaTx,\* el número se reserva en la misma transacción que guarda el documento
   FiltrarVigentes,   \* elegirAutorizacion descarta las autorizaciones vencidas (fecha límite < hoy)
   RevisarFinDeRango, \* elegirAutorizacion exige rangoFinal >= siguiente
-  RevisarCronologia  \* FECHA_ANTERIOR_AL_ULTIMO (Art. 43)
+  RevisarCronologia, \* FECHA_ANTERIOR_AL_ULTIMO (Art. 43)
+  RelojTrasBloqueo,  \* el reloj se lee con la serie ya bloqueada (si no, antes de abrir la transacción)
+  RevisarAlConfirmar \* justo antes del COMMIT se relee el reloj y se revierte si venció la autorización
 
 \* Autorizaciones de las corridas (el .cfg las asigna con Auts <- AutsModelo): 1-2 vence el día 1 y 3-4 el día 3.
 AutsModelo == << [ini |-> 1, fin |-> 2, limite |-> 1], [ini |-> 3, fin |-> 4, limite |-> 3] >>
@@ -59,7 +65,7 @@ VARIABLES
   registradas,  \* autorizaciones confirmadas en fhn_autorizaciones
   candado,      \* quién tiene el candado FOR UPDATE de la fila de la serie
   pc,           \* paso de cada proceso
-  hoy,          \* fecha que cada caja tomó del reloj antes de abrir la transacción
+  hoy,          \* fecha que cada caja tomó del reloj (con la serie bloqueada o, en el mutante, antes de la transacción)
   leido,        \* estado de la serie que leyó cada proceso
   eleccion,     \* [aut, n] elegido por cada caja
   intentos, caidas, anulaciones
@@ -100,23 +106,26 @@ Revertir(p) == /\ pc' = [pc EXCEPT ![p] = "listo"]
                /\ candado' = Liberar(p)
 
 (***************************** Emisión (cajas) *****************************)
-\* const ahora = reloj(); const hoy = hoyHonduras(...)  -- antes de abrir la transacción.
+\* Comienzo de emitir. Con RelojTrasBloqueo = FALSE (el código anterior a la corrección) el reloj se leía aquí,
+\* antes de abrir la transacción: const ahora = reloj(); const hoy = hoyHonduras(...).
 Empezar(c) ==
   /\ pc[c] = "listo" /\ intentos[c] < MaxIntentos
-  /\ hoy' = [hoy EXCEPT ![c] = reloj]
+  /\ hoy' = [hoy EXCEPT ![c] = IF RelojTrasBloqueo THEN 0 ELSE reloj]
   /\ intentos' = [intentos EXCEPT ![c] = @ + 1]
   /\ pc' = [pc EXCEPT ![c] = "bloquear"]
   /\ UNCHANGED <<reloj, serie, docs, registradas, candado, leido, eleccion, caidas, anulaciones>>
 
 \* BEGIN; bloquearSerie: SELECT ultimo, ultima_fecha FROM fhn_series ... FOR UPDATE.
-\* Con el candado, la lectura ve lo confirmado por quien lo tuvo antes.
+\* Con el candado, la lectura ve lo confirmado por quien lo tuvo antes. Con RelojTrasBloqueo sigue
+\* const ahora = reloj() (un Tic entre el bloqueo y esa lectura equivale a leer después el reloj ya avanzado).
 Bloquear(c) ==
   /\ pc[c] = "bloquear"
   /\ IF ConBloqueo THEN candado = Nadie ELSE TRUE
   /\ candado' = IF ConBloqueo THEN c ELSE candado
   /\ leido' = [leido EXCEPT ![c] = serie]
+  /\ hoy' = IF RelojTrasBloqueo THEN [hoy EXCEPT ![c] = reloj] ELSE hoy
   /\ pc' = [pc EXCEPT ![c] = "elegir"]
-  /\ UNCHANGED <<reloj, serie, docs, registradas, hoy, eleccion, intentos, caidas, anulaciones>>
+  /\ UNCHANGED <<reloj, serie, docs, registradas, eleccion, intentos, caidas, anulaciones>>
 
 \* elegirAutorizacion(autorizaciones, ultimo, hoy).
 Siguiente(c) == IF leido[c].ultimo > 0 THEN leido[c].ultimo + 1 ELSE AutIni[MinDe(registradas)]
@@ -143,7 +152,9 @@ Elegir(c) ==
                      /\ pc' = [pc EXCEPT ![c] = "aparte"]
   /\ UNCHANGED <<reloj, docs, registradas, hoy, leido, intentos, caidas, anulaciones>>
 
-\* guardarDocumento: INSERT fhn_documentos y UPSERT fhn_series (aún sin confirmar: nadie más lo ve).
+\* guardarDocumento: INSERT fhn_documentos y UPSERT fhn_series (aún sin confirmar: nadie más lo ve); luego
+\* libroContable y alEmitir (en la API, el contador api_uso), que pueden esperar a otras transacciones: el reloj
+\* puede avanzar (Tic) entre este paso y el COMMIT.
 Insertar(c) ==
   /\ pc[c] = "insertar"
   /\ pc' = [pc EXCEPT ![c] = "confirmar"]
@@ -151,11 +162,14 @@ Insertar(c) ==
 
 NuevoDoc(c) == [n |-> eleccion[c].n, aut |-> eleccion[c].aut, fecha |-> hoy[c], estado |-> "EMITIDO", confirmado |-> reloj]
 
-\* COMMIT. La unicidad y el disparador se comprueban contra lo confirmado (sin el candado, el segundo en
-\* confirmar es el que falla, como en Postgres).
+\* Segunda lectura del reloj y COMMIT, en un solo paso atómico. Con RevisarAlConfirmar, si la fecha de
+\* Honduras ya pasó la fecha límite de la autorización elegida, AUTORIZACION_VENCIDA revierte la transacción y el
+\* número no se consume. La unicidad y el disparador se comprueban contra lo confirmado (sin el candado, el
+\* segundo en confirmar es el que falla, como en Postgres).
 Confirmar(c) ==
   /\ pc[c] = "confirmar"
-  /\ IF \/ (ConUnico /\ eleccion[c].n \in Consumidos)
+  /\ IF \/ (RevisarAlConfirmar /\ reloj > AutLimite[eleccion[c].aut])
+        \/ (ConUnico /\ eleccion[c].n \in Consumidos)
         \/ (ConDisparador /\ eleccion[c].n < serie.ultimo)
      THEN /\ Revertir(c)
           /\ UNCHANGED <<serie, docs>>
@@ -254,7 +268,7 @@ Spec == Init /\ [][Next]_vars
 \* se comportan igual, así que la exploración sigue siendo completa y tiene muchos menos estados.
 Vista ==
   <<reloj, serie, docs, registradas, candado, pc, intentos, caidas, anulaciones,
-    [c \in Cajas |-> IF pc[c] \in {"listo"} THEN 0 ELSE hoy[c]],
+    [c \in Cajas |-> IF pc[c] = "listo" \/ (RelojTrasBloqueo /\ pc[c] = "bloquear") THEN 0 ELSE hoy[c]],
     [c \in Cajas |-> IF pc[c] = "elegir" THEN leido[c] ELSE 0],
     [c \in Cajas |-> IF pc[c] \in {"insertar", "confirmar", "aparte"} THEN eleccion[c] ELSE 0]>>
 
