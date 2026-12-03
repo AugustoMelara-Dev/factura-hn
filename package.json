@@ -42,7 +42,8 @@
     "tsup": "^8.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.0.0",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "z3-solver": "^5.4.1"
   },
   "repository": {
     "type": "git",
