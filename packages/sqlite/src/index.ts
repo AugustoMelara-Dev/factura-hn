@@ -49,7 +49,7 @@ export interface OpcionesAlmacenSQLite {
 }
 
 /** Versión del esquema creado por `ESQUEMA_SQLITE`. */
-export const VERSION_ESQUEMA_SQLITE = 3;
+export const VERSION_ESQUEMA_SQLITE = 4;
 
 /** Esquema idempotente. El almacén lo aplica de forma atómica; si lo aplicas manualmente, usa una transacción. */
 export const ESQUEMA_SQLITE = `
@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS fhn_documentos (
 );
 CREATE INDEX IF NOT EXISTS fhn_documentos_fecha ON fhn_documentos (fecha_emision, numero);
 CREATE INDEX IF NOT EXISTS fhn_documentos_referencia ON fhn_documentos (json_extract(datos, '$.referencia.numero'));
+-- v4: último documento válido de una serie (al anular) sin recorrer la serie entera.
+CREATE INDEX IF NOT EXISTS fhn_documentos_serie_emitidos ON fhn_documentos (identificador, fecha_emision) WHERE estado = 'EMITIDO';
 -- Bitácora de auditoría: solo inserción.
 CREATE TABLE IF NOT EXISTS fhn_eventos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,6 +151,8 @@ interface FilaSerie {
 export class AlmacenSQLite implements AlmacenFiscal {
   private cola: Promise<unknown> = Promise.resolve();
   private readonly esperaMaxima: number;
+  /** Sentencias preparadas una vez por conexión y reutilizadas (SQLite las vuelve a preparar si cambia el esquema). */
+  private readonly sentencias = new Map<string, SentenciaSQLite>();
 
   constructor(
     private readonly db: BaseSQLite,
@@ -210,7 +214,13 @@ export class AlmacenSQLite implements AlmacenFiscal {
   }
 
   private tx(): TransaccionFiscal {
-    const db = this.db;
+    const db = {
+      prepare: (sql: string): SentenciaSQLite => {
+        let s = this.sentencias.get(sql);
+        if (!s) this.sentencias.set(sql, (s = this.db.prepare(sql)));
+        return s;
+      },
+    };
     return {
       async bloquearSerie(id: string): Promise<EstadoSerie> {
         db.prepare('INSERT OR IGNORE INTO fhn_series (identificador, ultimo, ultima_fecha) VALUES (?, NULL, NULL)').run(id);
@@ -245,7 +255,8 @@ export class AlmacenSQLite implements AlmacenFiscal {
         // La referencia cronológica es el último documento válido (Art. 43).
         db.prepare(
           `UPDATE fhn_series SET ultima_fecha = (
-             SELECT max(fecha_emision) FROM fhn_documentos WHERE identificador = ? AND estado = 'EMITIDO')
+             SELECT fecha_emision FROM fhn_documentos WHERE identificador = ? AND estado = 'EMITIDO'
+              ORDER BY fecha_emision DESC LIMIT 1)
            WHERE identificador = ?`,
         ).run(identificadorDeNumero(doc.numero), identificadorDeNumero(doc.numero));
       },
