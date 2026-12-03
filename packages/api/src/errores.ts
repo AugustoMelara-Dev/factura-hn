@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import type { Problema } from 'factura-hn';
 
 /** Error con estado HTTP y código estable. El mensaje se muestra al cliente: nunca lleva datos internos. */
@@ -354,27 +354,17 @@ export function agrupar(ip: string): string {
  */
 export type ProxiesDeConfianza = number | readonly string[];
 
-/** Valor numérico de una dirección (IPv4 de 32 bits, IPv6 de 128), o null si no es una dirección. */
-function valorIp(ip: string): { bits: 32 | 128; valor: bigint } | null {
-  const n = normalizarIp(ip);
-  const v4 = IPV4.exec(n);
-  if (v4) {
-    const o = v4.slice(1).map(Number);
-    return o.some((x) => x > 255) ? null : { bits: 32, valor: o.reduce((a, x) => (a << 8n) | BigInt(x), 0n) };
-  }
-  const g = gruposIpv6(n);
-  return g ? { bits: 128, valor: g.reduce((a, x) => (a << 16n) | BigInt(x), 0n) } : null;
-}
+/** Familia de una dirección ya normalizada, como la nombra `BlockList`, o undefined si no es una dirección. */
+const familiaDe = (ip: string) => ({ 4: 'ipv4', 6: 'ipv6' } as const)[isIP(ip) as 4 | 6];
 
 /** Un rango CIDR (`dirección/prefijo`) válido, o null. Un prefijo 0 (todas las direcciones) no se admite. */
-function leerRango(texto: string): { bits: 32 | 128; red: bigint; prefijo: number } | null {
+function leerRango(texto: string): { red: string; prefijo: number; familia: 'ipv4' | 'ipv6' } | null {
   const m = /^\[?([^\]/]+)\]?\/(\d{1,3})$/.exec(texto.trim());
   if (!m || isIP(m[1]!) === 0) return null;
-  const ip = valorIp(m[1]!);
+  const red = normalizarIp(m[1]!);
+  const familia = familiaDe(red);
   const prefijo = Number(m[2]);
-  if (!ip || prefijo < 1 || prefijo > ip.bits) return null;
-  const mascara = ((1n << BigInt(prefijo)) - 1n) << BigInt(ip.bits - prefijo);
-  return { bits: ip.bits, red: ip.valor & mascara, prefijo };
+  return familia && prefijo >= 1 && prefijo <= (familia === 'ipv4' ? 32 : 128) ? { red, prefijo, familia } : null;
 }
 
 const esRango = (s: string) => s.includes('/');
@@ -416,12 +406,13 @@ export function esDeConfianza(lista: readonly string[], ip: string): boolean {
   let f = comprobadores.get(lista);
   if (!f) {
     const exactas = new Set(lista.filter((s) => !esRango(s)).map(normalizarIp));
-    const rangos = lista.filter(esRango).map(leerRango).filter((r) => r !== null);
+    // Una lista por familia: una IPv4 nunca cae en un rango IPv6 (ni en uno que cubra las mapeadas ::ffff:0:0/96).
+    const rangos = { ipv4: new BlockList(), ipv6: new BlockList() };
+    for (const r of lista.filter(esRango).map(leerRango)) if (r) rangos[r.familia].addSubnet(r.red, r.prefijo, r.familia);
     f = (dir: string) => {
-      if (exactas.has(normalizarIp(dir))) return true;
-      if (!rangos.length) return false;
-      const v = valorIp(dir);
-      return !!v && rangos.some((r) => r.bits === v.bits && v.valor >> BigInt(r.bits - r.prefijo) === r.red >> BigInt(r.bits - r.prefijo));
+      const n = normalizarIp(dir);
+      const familia = familiaDe(n);
+      return exactas.has(n) || (familia !== undefined && rangos[familia].check(n, familia));
     };
     comprobadores.set(lista, f);
   }
