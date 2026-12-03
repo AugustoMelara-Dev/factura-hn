@@ -19,6 +19,7 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import type pg from 'pg';
 import { AlmacenPostgres, esTransaccionPostgres, type TransaccionPostgres } from '@factura-hn/postgres';
+import { gruposIpv6 } from './errores';
 
 export const EVENTOS_WEBHOOK = ['documento.emitido', 'documento.anulado', 'autorizacion.por_vencer', 'autorizacion.agotada'] as const;
 export type EventoWebhook = (typeof EVENTOS_WEBHOOK)[number];
@@ -156,22 +157,6 @@ export class CofreSecretos {
 
 // --- Destinos (SSRF) ------------------------------------------------------------------------------------
 
-/** Expande una IPv6 a 8 grupos de 16 bits (admite `::` y una IPv4 al final). */
-function gruposIPv6(ip: string): number[] | null {
-  let x = ip.toLowerCase().split('%')[0]!;
-  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(x);
-  if (v4) {
-    const o = v4[1]!.split('.').map(Number);
-    x = x.slice(0, -v4[1]!.length) + `${((o[0]! << 8) | o[1]!).toString(16)}:${((o[2]! << 8) | o[3]!).toString(16)}`;
-  }
-  const [izq, der] = x.split('::') as [string, string | undefined];
-  const a = izq ? izq.split(':') : [];
-  const b = der !== undefined && der ? der.split(':') : [];
-  const relleno = der === undefined ? 0 : 8 - a.length - b.length;
-  const g = [...a, ...Array(relleno).fill('0'), ...b].map((h) => parseInt(h, 16));
-  return g.length === 8 && g.every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff) ? g : null;
-}
-
 /**
  * true si la IP no es unicast pública: privadas, loopback, enlace local, CGNAT, pruebas (198.18/15),
  * multicast, reservadas, y en IPv6 además ULA, site-local, NAT64, 6to4, Teredo, documentación y las que
@@ -186,7 +171,7 @@ export function esIPPrivada(ip: string): boolean {
       (a === 198 && (b === 18 || b === 19)) || a >= 224;
   }
   if (v === 6) {
-    const g = gruposIPv6(ip);
+    const g = gruposIpv6(ip.toLowerCase().split('%')[0]!);
     if (!g) return true;
     const ceros5 = g.slice(0, 5).every((n) => n === 0);
     if (ceros5 && (g[5] === 0xffff || g[5] === 0)) {

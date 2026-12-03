@@ -300,8 +300,8 @@ interface SolicitudConDireccion {
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-/** Los 8 grupos de una IPv6 (con la IPv4 final, si la trae, en los dos últimos), o null si no es válida. */
-function gruposIpv6(v: string): number[] | null {
+/** Los 8 grupos de una IPv6 en minúsculas y sin zona (la IPv4 final, si la trae, en los dos últimos), o null. */
+export function gruposIpv6(v: string): number[] | null {
   let texto = v;
   const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(texto);
   if (v4) {
