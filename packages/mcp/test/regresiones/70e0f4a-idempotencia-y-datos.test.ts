@@ -7,16 +7,16 @@
  * la nueva.
  * B30: el texto de los documentos (nombres, descripciones) llegaba al agente sin delimitar como datos.
  */
-import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { backendLocal, conectar } from './ayuda-mcp';
+import { backendLocal, compilarCli, conectar } from './ayuda-mcp';
 
 const SEMILLA = 7004;
 const texto = (min: number, max: number) =>
@@ -27,20 +27,27 @@ const venta = fc.record({ descripcion: texto(3, 30), precio: centavos, cantidad:
 const lineas = (v: { descripcion: string; precio: string; cantidad: number }) => [{ descripcion: v.descripcion, cantidad: v.cantidad, precioUnitario: v.precio }];
 
 describe('MCP: idempotencia y texto de terceros (70e0f4a)', () => {
-  it('B28: el ejecutable compilado arranca en modo API (sin cargar node:sqlite)', async () => {
-    // Ejemplo y no propiedad: es el arranque de un proceso, no hay espacio de entradas que barrer.
-    const paquete = fileURLToPath(new URL('../..', import.meta.url));
-    const raiz = fileURLToPath(new URL('../../../../', import.meta.url));
-    const salida = join(paquete, 'node_modules', '.cache', `dist-regresion-b28-${randomUUID().slice(0, 8)}`);
-    execFileSync(process.execPath, [join(raiz, 'node_modules', 'tsup', 'dist', 'cli-default.js'), 'src/index.ts', 'src/cli.ts', '--format', 'esm', '--target', 'node22', '--out-dir', salida], { cwd: paquete, stdio: 'pipe' });
+  it('B28: el ejecutable compilado arranca en modo API en un Node sin node:sqlite', async () => {
+    // Ejemplo y no propiedad: es el arranque de un proceso, no hay espacio de entradas que barrer. Node 22.5 a 22.12
+    // no carga node:sqlite sin bandera; aquí se simula con un gancho de resolución que lo rechaza (en Node 24, el
+    // de estas pruebas, sí existe y el defecto no se vería).
+    const { cli, borrar } = compilarCli();
+    const sinSqlite = join(mkdtempSync(join(tmpdir(), 'fhn-reg-sqlite-')), 'sin-sqlite.mjs');
+    writeFileSync(sinSqlite, [
+      "import { registerHooks } from 'node:module';",
+      'registerHooks({ resolve(e, c, siguiente) {',
+      "  if (e === 'node:sqlite') throw Object.assign(new Error(`No such built-in module: ${e}`), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });",
+      '  return siguiente(e, c);',
+      '} });',
+    ].join('\n'));
     try {
       const cliente = new Client({ name: 'prueba', version: '1.0.0' });
       const env = { ...process.env, FHN_API_URL: 'http://127.0.0.1:9', FHN_LLAVE: 'fhn_test_regresion' } as unknown as Record<string, string>;
-      await cliente.connect(new StdioClientTransport({ command: process.execPath, args: [join(salida, 'cli.js')], env, stderr: 'pipe' }));
+      await cliente.connect(new StdioClientTransport({ command: process.execPath, args: ['--import', pathToFileURL(sinSqlite).href, cli], env, stderr: 'pipe' }));
       expect((await cliente.listTools()).tools.map((t) => t.name)).toContain('emitir_factura');
       await cliente.close();
     } finally {
-      rmSync(salida, { recursive: true, force: true });
+      borrar();
     }
   }, 180_000);
 
