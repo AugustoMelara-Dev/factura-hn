@@ -25,15 +25,20 @@ pnpm install --frozen-lockfile
 mkdir -p verificacion/herramientas
 curl -L -o verificacion/herramientas/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
 
-# Todo (compila el núcleo, corre z3, letras, TLC y los contraejemplos abiertos):
+# Todo (compila el núcleo, corre z3, letras, TLC, las regresiones y los contraejemplos abiertos, si los hay):
 pnpm verificar:formal                 # = node verificacion/correr-todo.mjs
 node verificacion/correr-todo.mjs --sin-tlc     # sin Java
 node verificacion/correr-todo.mjs --estricto    # un contraejemplo abierto también hace fallar la corrida
 ```
 
 `correr-todo.mjs` sale con código ≠ 0 si una propiedad que debía demostrarse no se demuestra, si un mutante no da
-contraejemplo o si una corrida de TLC no da lo esperado. Los contraejemplos abiertos (pruebas en `contraejemplos/` que
-fallan a propósito mientras el código no cambie) se muestran aparte; con `--estricto` también cuentan como falla.
+contraejemplo, si una corrida de TLC no da lo esperado o si falla una regresión. Hay dos carpetas de pruebas con el
+código real:
+
+- `regresiones/`: contraejemplos ya corregidos. Deben pasar; cada archivo declara en la cabecera
+  `// Contraejemplo: <id>` y `// Corregido en: <commit> <asunto>`, y el resumen los muestra como `CORREGIDO <id> (<commit>)`.
+- `contraejemplos/`: contraejemplos abiertos (pruebas que fallan a propósito mientras el código no cambie). Se muestran
+  como `ABIERTO`; con `--estricto` también cuentan como falla. Hoy no hay ninguno.
 
 Por partes:
 
@@ -44,7 +49,7 @@ node verificacion/z3/calculo.mjs                  # propiedades 1 y 2
 node verificacion/z3/letras.mjs                   # propiedad 4
 node verificacion/tla/correr-tlc.mjs              # los 4 modelos y sus variantes
 node verificacion/tla/correr-tlc.mjs Idempotencia # solo las corridas cuyo .cfg empieza así
-node --test verificacion/contraejemplos/*.test.mjs
+node --test verificacion/regresiones/*.test.mjs  # contraejemplos corregidos (deben pasar)
 ```
 
 Una corrida suelta de TLC, como la hace `correr-tlc.mjs` (desde `verificacion/tla/`):
@@ -72,11 +77,11 @@ encuentra el contraejemplo (columna «mutante»), para mostrar que el modelo no 
 | P2 | ISV = regla del Art. 9 que implementa el código (fracción < 0.005 baja, ≥ 0.005 sube): `100·ISV ≤ base·tasa + 50`; con ISV incluido `base + ISV ≤ precio`, ajuste ∈ {0, 1} por tasa, base máxima, ciclo de a lo sumo 2 vueltas | z3 (P2.0-P2.3) | demostrado | `0 ≤ base, T ≤ 10^15 − 1`; tasas 15 y 18 | `node verificacion/z3/calculo.mjs` |
 | P3 | `dividirRedondeando`: entero más cercano, empates lejos de cero, signo, simetría, unicidad | z3 (P3.1-P3.6) | demostrado (también sin cota) | `d ≠ 0` | `node verificacion/z3/dividir.mjs` |
 | P4 | `parsear(centavosEnLetras(x)) = x` y gramática del español | exhaustivo + muestras | demostrado para 0…999 999 enteros; 1 270 325 casos sin error | analizador independiente | `node verificacion/z3/letras.mjs` |
-| M1 | Correlativos: sin duplicados, sin huecos (salvo números de autorizaciones vencidas, Art. 42), dentro del rango de su autorización, fecha de emisión ≤ fecha límite, orden cronológico, la serie nunca retrocede | TLC, 1 266 734 estados distintos, diámetro 34 | demostrado en el modelo; los 7 mutantes dan contraejemplo | 3 cajas, 2 autorizaciones (4 números), reloj de 3 días, 2 caídas | `node verificacion/tla/correr-tlc.mjs Correlativos` |
-| M1′ | Ningún documento se **confirma** después de la fecha límite (instante real, no la fecha impresa) | TLC + prueba con el código real | **contraejemplo** (ver abajo) | el reloj avanza entre `reloj()` y el COMMIT | `node --test verificacion/contraejemplos/*.test.mjs` |
+| M1 | Correlativos: sin duplicados, sin huecos (salvo números de autorizaciones vencidas, Art. 42), dentro del rango de su autorización, fecha de emisión ≤ fecha límite, ningún documento se **confirma** después de la fecha límite, orden cronológico, la serie nunca retrocede | TLC, 185 026 estados distintos, diámetro 34 | demostrado en el modelo; los 9 mutantes dan contraejemplo | 3 cajas, 2 autorizaciones (4 números), reloj de 3 días, 2 caídas; la relectura del reloj y el COMMIT son un paso atómico | `node verificacion/tla/correr-tlc.mjs Correlativos` |
+| M1′ | Contraejemplo C1 (un documento confirmado después de la fecha límite): **corregido** en 05f17f2 | TLC (2 mutantes con el código anterior) + regresión con el código real | la regresión pasa; con el código anterior falla | el reloj puede avanzar entre `reloj()` y el COMMIT | `node --test verificacion/regresiones/*.test.mjs` |
 | M2 | Idempotencia: a lo sumo un documento por clave; todas las respuestas 201 con el mismo número; huella distinta → 422; nunca 500 por la carrera | TLC, 7 753 estados distintos, diámetro 24 | demostrado en el modelo; 4 mutantes dan contraejemplo | 3 solicitudes (2 con el mismo cuerpo, 1 distinto en otra serie), 3 caídas, 2 reintentos | `node verificacion/tla/correr-tlc.mjs Idempotencia` |
 | M3 | Notas: Σ notas de crédito vigentes ≤ total del original; un original anulado no tiene notas vigentes; un ANULADO nunca cambia | TLC, 473 556 estados distintos, diámetro 49 | demostrado en el modelo; 4 mutantes dan contraejemplo | 2 cajas × 2 notas (montos 1-2) sobre un total de 3, 2 anuladores, 2 caídas | `node verificacion/tla/correr-tlc.mjs NotasAnulacion` |
-| M4 | Cuota: nunca más de L documentos confirmados en el mes (en demo, de por vida); `api_uso` = documentos confirmados | TLC, 46 316 estados distintos (demo: 13 236), diámetro 36 | demostrado en el modelo; 3 mutantes dan contraejemplo | 3 solicitudes × 2 intentos, L = 2, 2 meses, 2 caídas | `node verificacion/tla/correr-tlc.mjs CuotaMensual` |
+| M4 | Cuota: nunca más de L documentos confirmados en el mes (en demo, de por vida); `api_uso` = documentos confirmados | TLC, 27 696 estados distintos (demo: 6 404), diámetro 36 | demostrado en el modelo; 3 mutantes dan contraejemplo | 3 solicitudes × 2 intentos, L = 2, 2 meses, 2 caídas | `node verificacion/tla/correr-tlc.mjs CuotaMensual` |
 
 ## Parte A: aritmética (z3)
 
@@ -162,6 +167,7 @@ Supuestos comunes:
 - Los pasos de cada transacción son atómicos al grano de una sentencia SQL. La unicidad y los disparadores se
   comprueban al confirmar (en Postgres, el segundo en insertar espera al primero y falla si este confirma: el
   resultado es el mismo).
+- El reloj nunca retrocede (no se modelan ajustes hacia atrás del reloj del sistema).
 - Las variables locales que ya no se van a leer se ignoran con una vista (`VIEW Vista`): reduce el espacio sin perder
   comportamientos. Los números de «estados distintos» son de esa vista.
 - Los diámetros de este documento se midieron con `-workers 1`. Con varios hilos (`-workers auto`, lo que usa
@@ -175,28 +181,43 @@ o más interruptores apagados. `tla/correr-tlc.mjs` lista qué se espera de cada
 
 ### M1. Correlativos (`tla/Correlativos.tla`)
 
-Procesos: 3 cajas (`emitirConOriginal`: `reloj()` fuera de la transacción → BEGIN → `bloquearSerie` con
-`FOR UPDATE` → `FECHA_ANTERIOR_AL_ULTIMO` → lectura de autorizaciones → `elegirAutorizacion` → INSERT del documento y
-UPSERT de la serie → COMMIT), un proceso que registra la segunda autorización mientras las cajas emiten
-(`registrarAutorizacionConAvisos`, que bloquea las series del punto) y uno que anula (`anular`, que recalcula
-`ultima_fecha`). El reloj avanza en cualquier momento. Caídas de un proceso o de toda la base en cualquier paso.
+Procesos: 3 cajas (`emitirConOriginal`, con la corrección de 05f17f2: BEGIN → `bloquearSerie` con `FOR UPDATE` →
+`reloj()` con la serie bloqueada → `FECHA_ANTERIOR_AL_ULTIMO` → lectura de autorizaciones → `elegirAutorizacion` →
+INSERT del documento y UPSERT de la serie → libro contable y `alEmitir`, que pueden esperar a otras transacciones →
+segunda lectura del reloj, con ROLLBACK y `AUTORIZACION_VENCIDA` si la autorización venció → COMMIT), un proceso que
+registra la segunda autorización mientras las cajas emiten (`registrarAutorizacionConAvisos`, que bloquea las series
+del punto) y uno que anula (`anular`, que recalcula `ultima_fecha`). El reloj avanza en cualquier momento. Caídas de
+un proceso o de toda la base en cualquier paso.
+
+**Supuesto del modelo**: la segunda lectura del reloj y el COMMIT son **un solo paso atómico**. En el código hay un
+tramo entre las dos: lo que queda del callback y la propia latencia del COMMIT (el `fsync` del registro de
+transacciones). Ese tramo es el piso físico: ninguna revisión hecha antes del COMMIT puede cerrarlo, y con el código
+actual el invariante `ConfirmadoDentroDelLimite` vale salvo por él (un documento cuyo COMMIT empieza a las 23:59:59.999
+del día límite puede terminar de confirmarse pasada la medianoche). La fecha de emisión impresa (`FechaDentroDelLimite`)
+no depende de ese tramo.
 
 Invariantes: `SinDuplicados`, `SinHuecos` (todo número sin documento por debajo de uno consumido es de una
 autorización ya vencida el día en que se emitió el siguiente, o de ninguna autorización registrada), `DentroDelRango`,
-`FechaDentroDelLimite`, `SerieCubreLoEmitido`, `OrdenCronologico` (entre documentos EMITIDOS) y la propiedad de acción
-`SerieNoRetrocede`. Todas se cumplen: 5 807 404 estados generados, 1 266 734 distintos, diámetro 34.
+`FechaDentroDelLimite`, `ConfirmadoDentroDelLimite` (ningún documento se confirma un día posterior a la fecha límite
+de su autorización), `SerieCubreLoEmitido`, `OrdenCronologico` (entre documentos EMITIDOS) y la propiedad de acción
+`SerieNoRetrocede`. Todas se cumplen: 822 555 estados generados, 185 026 distintos, diámetro 34. (Antes de la corrección,
+con el reloj leído fuera de la transacción, el modelo tenía 1 266 734 estados distintos: la fecha tomada antes de
+esperar el bloqueo era un dato más de cada caja en espera.)
 
 | Variante | Qué se quita | Resultado |
 |---|---|---|
+| `mut_reloj_antes_del_bloqueo` | el código anterior a 05f17f2: el reloj se lee antes de abrir la transacción y no se relee antes del COMMIT | contraejemplo de `ConfirmadoDentroDelLimite` (C1) |
+| `mut_sin_revision_final` | solo la segunda lectura del reloj (el reloj se lee con la serie bloqueada, pero lo que sigue al bloqueo, como `api_uso` en la API, puede esperar) | contraejemplo de `ConfirmadoDentroDelLimite` |
 | `mut_sin_bloqueo` | `FOR UPDATE`, `UNIQUE (identificador, correlativo)` y el disparador `fhn_serie_solo_avanza` | contraejemplo de `SinDuplicados` |
 | `mut_serie_retrocede` | lo mismo | contraejemplo de `SerieNoRetrocede` |
 | `mut_serie_no_cubre` | lo mismo | contraejemplo de `SerieCubreLoEmitido` |
 | `mut_reserva_aparte` | reservar el número en una transacción y guardar el documento en otra | contraejemplo de `SinHuecos` (caída entre las dos) |
-| `mut_sin_vigencia` | el filtro de autorizaciones vencidas | contraejemplo de `FechaDentroDelLimite` |
+| `mut_sin_vigencia` | el filtro de autorizaciones vencidas y la segunda lectura del reloj | contraejemplo de `FechaDentroDelLimite` |
 | `mut_sin_fin_de_rango` | la condición `rangoFinal >= siguiente` | contraejemplo de `DentroDelRango` |
-| `mut_sin_cronologia` | `FECHA_ANTERIOR_AL_ULTIMO` | contraejemplo de `OrdenCronologico` |
-| `sin_bloqueo_con_unico` | solo el `FOR UPDATE` (quedan `UNIQUE` y el disparador), con 2 cajas | se cumplen todas (179 003 estados): la unicidad y el disparador bastan para la seguridad; el `FOR UPDATE` evita los errores y reintentos |
-| `instante` | nada: se comprueba `ConfirmadoDentroDelLimite` | **contraejemplo** (ver «Contraejemplos») |
+| `mut_sin_cronologia` | `FECHA_ANTERIOR_AL_ULTIMO`, con el reloj leído antes de la transacción | contraejemplo de `OrdenCronologico` |
+| `sin_vigencia_con_revision` | solo el filtro de autorizaciones vencidas | se cumplen todas (135 040 estados): la segunda lectura del reloj revierte la emisión con una autorización vencida; el filtro evita el error y elige una vigente |
+| `sin_cronologia` | solo `FECHA_ANTERIOR_AL_ULTIMO` | se cumplen todas (185 026 estados): con el reloj leído con la serie bloqueada y un reloj que no retrocede, ningún documento puede llevar una fecha anterior a la del último; la revisión sigue protegiendo de un reloj que retrocede |
+| `sin_bloqueo_con_unico` | solo el `FOR UPDATE` (quedan `UNIQUE` y el disparador), con 2 cajas | se cumplen todas (77 445 estados): la unicidad y el disparador bastan para la seguridad; el `FOR UPDATE` evita los errores y reintentos |
 
 Fuera del modelo: `ultimoEmitidoAntes` (series migradas), las autorizaciones de prueba y el paso de prueba a real,
 `RELOJ_ADELANTADO_SOSPECHOSO` (se supone el salto confirmado), `corregirFechaAdelantada`, más de una serie y más de dos
@@ -259,12 +280,13 @@ pequeños.
 ### M4. Cuota mensual (`tla/CuotaMensual.tla`)
 
 `alEmitir`: `INSERT INTO api_uso … ON CONFLICT (tenant, mes) DO UPDATE SET documentos = documentos + 1 RETURNING
-documentos`; si pasa del límite, 429 y ROLLBACK. El mes sale de la fecha de emisión, tomada antes de la transacción; el
-reloj pasa de un mes al siguiente. En el entorno demo se suma `api_uso` de todos los meses y cada transacción de
+documentos`; si pasa del límite, 429 y ROLLBACK. El mes sale de la fecha de emisión, que `emitir` toma con la serie
+ya bloqueada (desde 05f17f2; antes, fuera de la transacción); el reloj pasa de un mes al siguiente. En el entorno demo se suma `api_uso` de todos los meses y cada transacción de
 escritura toma antes el candado consultivo `fhn-api-demo-life`.
 
-Invariantes: `NuncaSobreElLimite` y `ContadorExacto`. Se cumplen: 46 316 estados distintos, diámetro 36; en demo,
-13 236 estados distintos, diámetro 34.
+Invariantes: `NuncaSobreElLimite` y `ContadorExacto`. Se cumplen: 27 696 estados distintos, diámetro 36; en demo,
+6 404 estados distintos, diámetro 34. (Con el mes tomado antes de la transacción, como antes de 05f17f2, también se
+cumplían: 46 316 y 13 236 estados distintos.)
 
 | Variante | Qué se quita | Resultado |
 |---|---|---|
@@ -277,35 +299,53 @@ es lo que impide pasar el cupo de por vida a la vuelta de mes.
 
 ## Contraejemplos y observaciones
 
-### C1. La fecha de emisión se toma antes de esperar el bloqueo de la serie (abierto)
+### C1. La fecha de emisión se tomaba antes de esperar el bloqueo de la serie (corregido)
 
-- **Dónde**: `packages/core/src/emision.ts:401-404` (`emitirConOriginal`): `const ahora = reloj()` y
-  `const hoy = hoyHonduras(opciones)` se calculan **antes** de `config.almacen.transaccion(...)`, es decir, antes de
-  esperar la conexión y el `FOR UPDATE` de la serie. `elegirAutorizacion` (línea 453, filtro de la línea 283) decide la
-  vigencia con ese `hoy`. La API hace lo mismo a través de `opciones: { reloj }` (`packages/api/src/app.ts:1460`), con
-  la espera adicional del candado consultivo de idempotencia.
-- **Contraejemplo de TLC** (`resultados/tlc/Correlativos_instante.txt`): una caja toma `hoy = 1` (último
-  día de la autorización 1-2), el reloj pasa al día 2, la caja obtiene el bloqueo, elige la autorización 1 y confirma el
-  documento 1 con `fecha = 1` el día 2.
-- **Reproducción con el código real**: `node --test verificacion/contraejemplos/fecha-antes-del-bloqueo.test.mjs`.
-  Entrada: autorización `000-001-01`, rango 1-100, `fechaLimiteEmision: '2026-11-18'`; otra transacción tiene la serie;
-  la caja llama a `emitir` a las 23:59:59 del 18 (hora de Honduras, `2026-11-19T05:59:59Z`); el reloj pasa a las
-  00:00:02 del 19 antes de que la otra transacción termine.
-  - Esperado: ningún documento se confirma después del 18 (una emisión que empieza a las 00:00:02 se rechaza con
-    `AUTORIZACION_VENCIDA`, y la prueba lo comprueba).
-  - Obtenido: se confirma `000-001-01-00000001` el 19, con `fechaEmision: '2026-11-18'` y el instante de la bitácora
-    `2026-11-19T05:59:59.000Z` (el de antes de la espera).
-- **Alcance**: la ventana es el tiempo entre `reloj()` y el COMMIT (normalmente milisegundos; más si la serie está
-  ocupada o la base lenta). El documento queda con la fecha del último día de vigencia y la bitácora no muestra el
-  desfase. El invariante que el código sí promete, «la fecha de emisión impresa ≤ fecha límite», se cumple:
-  lo comprueba `FechaDentroDelLimite` en el modelo M1, igual que el orden cronológico. No se corrige aquí: la prueba queda como contraejemplo
-  abierto (falla mientras el comportamiento exista). Un arreglo posible es volver a leer el reloj después de
-  `bloquearSeries` (dentro de la transacción) y usar ese instante para la elección y el documento.
+- **Causa**: antes de la corrección, `emitirConOriginal` (`packages/core/src/emision.ts`) calculaba
+  `const ahora = reloj()` y `const hoy = hoyHonduras(opciones)` **antes** de `config.almacen.transaccion(...)`, es
+  decir, antes de esperar la conexión y el `FOR UPDATE` de la serie, y `elegirAutorizacion` decidía la vigencia con ese
+  `hoy`. Si la espera cruzaba la medianoche del último día de vigencia, el documento se confirmaba con la autorización
+  ya vencida, con la fecha de emisión y el instante de la bitácora del día anterior. La API pasa el mismo reloj
+  (`opciones: { reloj }` en `packages/api/src/app.ts`), con la espera adicional del candado consultivo de idempotencia.
+- **Corrección**: commit 05f17f2, «fix(core): no confirmar un documento después de la fecha límite si la emisión esperó
+  a otra caja». Ahora el reloj se lee con la serie ya bloqueada (`emision.ts:406`, después de `bloquearSeries` en la
+  línea 402), y justo antes de salir del callback de la transacción, después del libro contable y de `alEmitir`, se
+  vuelve a leer (`emision.ts:496`): si la fecha de Honduras ya pasó la fecha límite de la autorización elegida, se lanza
+  `AUTORIZACION_VENCIDA`, la transacción se revierte y el número no se consume. El núcleo tiene su propia prueba de
+  propiedades (`packages/core/test/regresiones/fecha-tras-el-bloqueo.test.ts`).
+- **Antes** (código anterior a 05f17f2):
+  - TLC: el modelo fiel de entonces violaba `ConfirmadoDentroDelLimite`. Hoy lo reproduce el mutante
+    `mut_reloj_antes_del_bloqueo` (`resultados/tlc/Correlativos_mut_reloj_antes_del_bloqueo.txt`): una caja toma
+    `hoy = 1` (último día de la autorización 1-2), el reloj pasa al día 2, la caja obtiene el bloqueo, elige la
+    autorización 1 y confirma el documento 1 con `fecha = 1` el día 2.
+  - Código real: autorización `000-001-01`, rango 1-100, `fechaLimiteEmision: '2026-11-18'`; otra transacción tiene la
+    serie; la caja llama a `emitir` a las 23:59:59 del 18 (hora de Honduras, `2026-11-19T05:59:59Z`) y el reloj pasa a
+    las 00:00:02 del 19 antes de que la otra transacción termine. Se confirmaba `000-001-01-00000001` el 19, con
+    `fechaEmision: '2026-11-18'` y el instante de la bitácora `2026-11-19T05:59:59.000Z`. Salida de la prueba de
+    entonces: «El documento 000-001-01-00000001 se confirmó el 2026-11-19, después de la fecha límite 2026-11-18, con
+    fechaEmision 2026-11-18.»
+- **Después** (con 05f17f2):
+  - TLC: el modelo fiel cumple `ConfirmadoDentroDelLimite` junto con los demás invariantes (185 026 estados
+    distintos). Quitar solo la segunda lectura del reloj (`mut_sin_revision_final`) vuelve a dar un contraejemplo: el
+    reloj se lee con la serie bloqueada, pero el día cambia mientras corre lo que sigue (por ejemplo, el UPSERT de
+    `api_uso` en la API esperando la fila de otra transacción).
+  - Código real: `node --test verificacion/regresiones/fecha-tras-el-bloqueo.test.mjs`, tres casos: (1) la entrada
+    exacta de arriba: se rechaza con `AUTORIZACION_VENCIDA` y el número no se consume (no hay documento ni evento
+    `DOCUMENTO_EMITIDO`); (2) la serie se suelta a las 23:59:59 y `alEmitir` hace avanzar el reloj hasta las 00:00:02:
+    también se rechaza; (3) sin cruzar la medianoche, el documento se emite con fecha y confirmación del 18. La
+    propiedad que comprueba cada caso: o se rechaza con `AUTORIZACION_VENCIDA` sin consumir el número, o se confirma a
+    más tardar el día límite.
+  - Las regresiones distinguen las dos mitades de la corrección: con el código anterior fallan los casos (1) y (2); con
+    el reloj leído tras el bloqueo pero sin la segunda lectura, falla solo el (2); con 05f17f2 pasan los tres.
+- **Lo que queda**: el tramo entre la segunda lectura del reloj y el final del COMMIT (ver el supuesto del modelo de
+  correlativos). La fecha de emisión impresa siempre es ≤ la fecha límite.
 
 ### Observaciones (no son fallas)
 
 - **Defensas redundantes**: en M1, la clave única y el disparador `fhn_serie_solo_avanza` bastan para la seguridad sin
-  el `FOR UPDATE` (con 2 cajas); en M2, el candado consultivo y el `ON CONFLICT DO NOTHING` sostienen cada uno solo los
+  el `FOR UPDATE` (con 2 cajas); con la corrección de C1, la segunda lectura del reloj cubre la falta del filtro de
+  vigentes y el reloj leído con la serie bloqueada cubre la falta de `FECHA_ANTERIOR_AL_ULTIMO` (si el reloj no
+  retrocede); en M2, el candado consultivo y el `ON CONFLICT DO NOTHING` sostienen cada uno solo los
   invariantes de idempotencia; en M3, el disparador `fhn_solo_anular` basta sin `YA_ANULADO`.
 - **Cupo de la demo**: sin el candado consultivo del entorno demo, dos emisiones en meses distintos pasan el cupo de por
   vida (M4 `mut_demo_sin_candado`). El código actual lo toma en toda escritura, así que el invariante se cumple; vale la
