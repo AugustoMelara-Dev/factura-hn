@@ -1,11 +1,11 @@
 Modelo: CuotaMensual.tla   Configuración: CuotaMensual.cfg
 Esperado: sin violaciones (espacio de estados agotado)
-Obtenido: cumple   Estados generados: 212084   Estados distintos: 46316   Diámetro: 36   Tiempo: 7.4 s
+Obtenido: cumple   Estados generados: 122690   Estados distintos: 27696   Diámetro: 36   Tiempo: 2.5 s
 
 --- Resumen de TLC ---
 TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
-Running breadth-first search Model-Checking with fp 114 and seed -7171551815964920771 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 29828] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 68 and seed -4210468229604011403 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 28896] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Model checking completed. No error has been found.
-212084 states generated, 46316 distinct states found, 0 states left on queue.
+122690 states generated, 27696 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 36.
-Finished in 04s at (2026-12-03 15:25:59)
+Finished in 02s at (2026-12-03 16:26:33)

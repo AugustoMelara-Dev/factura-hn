@@ -1,19 +1,19 @@
 # z3: dividirRedondeando (dinero.ts)
-Fecha: 2026-12-03T21:21:29.329Z
+Fecha: 2026-12-03T22:22:17.618Z
 
 Rango: |n| ≤ MONTO_MAXIMO_CENTAVOS = 10^15 − 1, 0 < |d| ≤ MONTO_MAXIMO_CENTAVOS.
-[DEMOSTRADO] P3.1 el resultado es el entero más cercano a n/d (|r − n/d| ≤ ½) (z3: unsat en 683 ms)
-[DEMOSTRADO] P3.2 en un empate exacto (n/d = k + ½) el resultado se aleja de cero (z3: unsat en 272 ms)
-[DEMOSTRADO] P3.3 el signo del resultado es el de n/d (o el resultado es 0) (z3: unsat en 274 ms)
-[DEMOSTRADO] P3.4 simetría: dividirRedondeando(−n, d) = −dividirRedondeando(n, d) (z3: unsat en 479 ms)
-[DEMOSTRADO] P3.5 la especificación admite un solo entero (cualquier r2 que la cumpla es igual a r) (z3: unsat en 1019 ms)
+[DEMOSTRADO] P3.1 el resultado es el entero más cercano a n/d (|r − n/d| ≤ ½) (z3: unsat en 856 ms)
+[DEMOSTRADO] P3.2 en un empate exacto (n/d = k + ½) el resultado se aleja de cero (z3: unsat en 236 ms)
+[DEMOSTRADO] P3.3 el signo del resultado es el de n/d (o el resultado es 0) (z3: unsat en 259 ms)
+[DEMOSTRADO] P3.4 simetría: dividirRedondeando(−n, d) = −dividirRedondeando(n, d) (z3: unsat en 481 ms)
+[DEMOSTRADO] P3.5 la especificación admite un solo entero (cualquier r2 que la cumpla es igual a r) (z3: unsat en 1004 ms)
 
 Sin cota (enteros arbitrarios, d ≠ 0): cubre los productos de `bruto` (cantidad × precio hasta ~10^39).
-[DEMOSTRADO] P3.6 especificación completa (P3.1-P3.3) para todo entero n y todo d ≠ 0 (z3: unsat en 431 ms)
+[DEMOSTRADO] P3.6 especificación completa (P3.1-P3.3) para todo entero n y todo d ≠ 0 (z3: unsat en 397 ms)
 
 Mutantes (deben dar contraejemplo):
-[CONTRAEJEMPLO] P3.M1 mutante «empates hacia cero» contra P3.2 (z3: sat en 41 ms): n=3, d=-2, r_mutante=-1 | código real: dividirRedondeando(3n, -2n) = -2n
-[CONTRAEJEMPLO] P3.M2 mutante «truncar» contra P3.1 (z3: sat en 60 ms): n=-999999999999998, d=-666666666666665, r_mutante=1 | código real: dividirRedondeando(-999999999999998n, -666666666666665n) = 2n
+[CONTRAEJEMPLO] P3.M1 mutante «empates hacia cero» contra P3.2 (z3: sat en 51 ms): n=3, d=-2, r_mutante=-1 | código real: dividirRedondeando(3n, -2n) = -2n
+[CONTRAEJEMPLO] P3.M2 mutante «truncar» contra P3.1 (z3: sat en 74 ms): n=-999999999999998, d=-666666666666665, r_mutante=1 | código real: dividirRedondeando(-999999999999998n, -666666666666665n) = 2n
 
 Fidelidad modelo z3 ↔ código real: 2099 casos, 0 distintos.
 

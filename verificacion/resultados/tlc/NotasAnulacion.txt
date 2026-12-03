@@ -1,12 +1,12 @@
 Modelo: NotasAnulacion.tla   Configuración: NotasAnulacion.cfg
 Esperado: sin violaciones (espacio de estados agotado)
-Obtenido: cumple   Estados generados: 2146937   Estados distintos: 473556   Diámetro: 49   Tiempo: 26.4 s
+Obtenido: cumple   Estados generados: 2146937   Estados distintos: 473556   Diámetro: 49   Tiempo: 11.0 s
 
 --- Resumen de TLC ---
 TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
-Running breadth-first search Model-Checking with fp 130 and seed 8344370047068015505 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 35980] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Progress(19) at 2026-12-03 15:25:08: 100.830 states generated (100.830 s/min), 26.545 distinct states found (26.545 ds/min), 7.552 states left on queue.
+Running breadth-first search Model-Checking with fp 98 and seed -1556646133152275528 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 5972] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Progress(23) at 2026-12-03 16:25:46: 388.645 states generated (388.645 s/min), 93.482 distinct states found (93.482 ds/min), 17.963 states left on queue.
 Model checking completed. No error has been found.
 2146937 states generated, 473556 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 49.
-Finished in 24s at (2026-12-03 15:25:28)
+Finished in 10s at (2026-12-03 16:25:51)

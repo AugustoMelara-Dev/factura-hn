@@ -1,15 +1,15 @@
 Modelo: CuotaMensual.tla   Configuración: CuotaMensual_mut_contador.cfg
 Esperado: contraejemplo de ContadorExacto
-Obtenido: viola ContadorExacto   Estados generados: 15524   Estados distintos: 4809   Traza: 14 estados   Tiempo: 3.7 s
+Obtenido: viola ContadorExacto   Estados generados: 15108   Estados distintos: 4443   Traza: 14 estados   Tiempo: 2.2 s
 
 --- Resumen de TLC ---
 TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
-Running breadth-first search Model-Checking with fp 97 and seed 5161902705916377381 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 35904] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 12 and seed -8652273717178506558 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 57484] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Error: Invariant ContadorExacto is violated.
 Error: The behavior up to this point is:
-15524 states generated, 4809 distinct states found, 1665 states left on queue.
-The depth of the complete state graph search is 14.
-Finished in 02s at (2026-12-03 15:26:21)
+15108 states generated, 4443 distinct states found, 1345 states left on queue.
+The depth of the complete state graph search is 15.
+Finished in 01s at (2026-12-03 16:26:39)
 
 --- Traza del contraejemplo ---
 Error: Invariant ContadorExacto is violated.
@@ -38,103 +38,103 @@ State 2: <PasaMes line 61, col 12 to line 63, col 92 of module CuotaMensual>
 /\ uso = <<0, 0>>
 /\ intentos = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 
-State 3: <Empezar("s1") line 72, col 3 to line 76, col 67 of module CuotaMensual>
-/\ mesDe = [s1 |-> 2, s2 |-> 0, s3 |-> 0]
+State 3: <Empezar("s2") line 71, col 3 to line 74, col 74 of module CuotaMensual>
+/\ mesDe = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "candado", s2 |-> "listo", s3 |-> "listo"]
+/\ pc = [s1 |-> "listo", s2 |-> "candado", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
 /\ valor = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ uso = <<0, 0>>
-/\ intentos = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
+/\ intentos = [s1 |-> 0, s2 |-> 1, s3 |-> 0]
 
-State 4: <Candado("s1") line 80, col 3 to line 83, col 71 of module CuotaMensual>
-/\ mesDe = [s1 |-> 2, s2 |-> 0, s3 |-> 0]
+State 4: <Candado("s2") line 78, col 3 to line 81, col 71 of module CuotaMensual>
+/\ mesDe = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "documento", s2 |-> "listo", s3 |-> "listo"]
+/\ pc = [s1 |-> "listo", s2 |-> "documento", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
 /\ valor = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ uso = <<0, 0>>
-/\ intentos = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
+/\ intentos = [s1 |-> 0, s2 |-> 1, s3 |-> 0]
 
-State 5: <Documento("s1") line 87, col 3 to line 89, col 84 of module CuotaMensual>
-/\ mesDe = [s1 |-> 2, s2 |-> 0, s3 |-> 0]
+State 5: <Empezar("s1") line 71, col 3 to line 74, col 74 of module CuotaMensual>
+/\ mesDe = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "uso", s2 |-> "listo", s3 |-> "listo"]
+/\ pc = [s1 |-> "candado", s2 |-> "documento", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
 /\ valor = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ uso = <<0, 0>>
-/\ intentos = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
+/\ intentos = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
 
-State 6: <Uso("s1") line 93, col 3 to line 100, col 71 of module CuotaMensual>
+State 6: <Candado("s1") line 78, col 3 to line 81, col 71 of module CuotaMensual>
+/\ mesDe = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
+/\ mes = 2
+/\ docs = <<0, 0>>
+/\ caidas = 0
+/\ fila = <<"nadie", "nadie">>
+/\ pc = [s1 |-> "documento", s2 |-> "documento", s3 |-> "listo"]
+/\ candadoDemo = "nadie"
+/\ valor = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
+/\ uso = <<0, 0>>
+/\ intentos = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
+
+State 7: <Documento("s1") line 86, col 3 to line 89, col 77 of module CuotaMensual>
 /\ mesDe = [s1 |-> 2, s2 |-> 0, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "revisar", s2 |-> "listo", s3 |-> "listo"]
+/\ pc = [s1 |-> "uso", s2 |-> "documento", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
-/\ valor = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
+/\ valor = [s1 |-> 0, s2 |-> 0, s3 |-> 0]
 /\ uso = <<0, 0>>
-/\ intentos = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
+/\ intentos = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
 
-State 7: <Revisar("s1") line 108, col 3 to line 110, col 65 of module CuotaMensual>
+State 8: <Uso("s1") line 93, col 3 to line 100, col 71 of module CuotaMensual>
 /\ mesDe = [s1 |-> 2, s2 |-> 0, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "confirmar", s2 |-> "listo", s3 |-> "listo"]
-/\ candadoDemo = "nadie"
-/\ valor = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
-/\ uso = <<0, 0>>
-/\ intentos = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
-
-State 8: <Empezar("s2") line 72, col 3 to line 76, col 67 of module CuotaMensual>
-/\ mesDe = [s1 |-> 2, s2 |-> 2, s3 |-> 0]
-/\ mes = 2
-/\ docs = <<0, 0>>
-/\ caidas = 0
-/\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "confirmar", s2 |-> "candado", s3 |-> "listo"]
+/\ pc = [s1 |-> "revisar", s2 |-> "documento", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
 /\ valor = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
 /\ uso = <<0, 0>>
 /\ intentos = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
 
-State 9: <Candado("s2") line 80, col 3 to line 83, col 71 of module CuotaMensual>
+State 9: <Documento("s2") line 86, col 3 to line 89, col 77 of module CuotaMensual>
 /\ mesDe = [s1 |-> 2, s2 |-> 2, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "confirmar", s2 |-> "documento", s3 |-> "listo"]
+/\ pc = [s1 |-> "revisar", s2 |-> "uso", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
 /\ valor = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
 /\ uso = <<0, 0>>
 /\ intentos = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
 
-State 10: <Documento("s2") line 87, col 3 to line 89, col 84 of module CuotaMensual>
+State 10: <Uso("s2") line 93, col 3 to line 100, col 71 of module CuotaMensual>
 /\ mesDe = [s1 |-> 2, s2 |-> 2, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>
 /\ caidas = 0
 /\ fila = <<"nadie", "nadie">>
-/\ pc = [s1 |-> "confirmar", s2 |-> "uso", s3 |-> "listo"]
+/\ pc = [s1 |-> "revisar", s2 |-> "revisar", s3 |-> "listo"]
 /\ candadoDemo = "nadie"
-/\ valor = [s1 |-> 1, s2 |-> 0, s3 |-> 0]
+/\ valor = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
 /\ uso = <<0, 0>>
 /\ intentos = [s1 |-> 1, s2 |-> 1, s3 |-> 0]
 
-State 11: <Uso("s2") line 93, col 3 to line 100, col 71 of module CuotaMensual>
+State 11: <Revisar("s1") line 108, col 3 to line 110, col 65 of module CuotaMensual>
 /\ mesDe = [s1 |-> 2, s2 |-> 2, s3 |-> 0]
 /\ mes = 2
 /\ docs = <<0, 0>>

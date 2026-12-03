@@ -1,15 +1,15 @@
 Modelo: Correlativos.tla   Configuración: Correlativos_mut_sin_cronologia.cfg
 Esperado: contraejemplo de OrdenCronologico
-Obtenido: viola OrdenCronologico   Estados generados: 157864   Estados distintos: 40938   Traza: 15 estados   Tiempo: 4.7 s
+Obtenido: viola OrdenCronologico   Estados generados: 191630   Estados distintos: 46981   Traza: 15 estados   Tiempo: 3.5 s
 
 --- Resumen de TLC ---
 TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
-Running breadth-first search Model-Checking with fp 68 and seed -2006011030768504517 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 58280] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 107 and seed 3551242341488538959 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 35048] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Error: Invariant OrdenCronologico is violated.
 Error: The behavior up to this point is:
-157864 states generated, 40938 distinct states found, 13217 states left on queue.
-The depth of the complete state graph search is 15.
-Finished in 03s at (2026-12-03 15:24:31)
+191630 states generated, 46981 distinct states found, 12608 states left on queue.
+The depth of the complete state graph search is 16.
+Finished in 02s at (2026-12-03 16:25:21)
 
 --- Traza del contraejemplo ---
 Error: Invariant OrdenCronologico is violated.
@@ -38,15 +38,39 @@ State 1: <Initial predicate>
 /\ anulaciones = 0
 /\ registradas = {1}
 
-State 2: <Tic line 92, col 8 to line 94, col 114 of module Correlativos>
-/\ intentos = [c1 |-> 0, c2 |-> 0, c3 |-> 0]
+State 2: <Empezar("c1") line 112, col 3 to line 116, col 97 of module Correlativos>
+/\ intentos = [c1 |-> 1, c2 |-> 0, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
 /\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
   c2 |-> [n |-> 0, aut |-> 0],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 0, c2 |-> 0, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
+/\ hoy = [c1 |-> 1, c2 |-> 0, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
+  c2 |-> "listo",
+  c3 |-> "listo",
+  adm |-> "listo",
+  anu |-> "listo" ]
+/\ serie = [ultimo |-> 0, ultimaFecha |-> 0]
+/\ candado = "nadie"
+/\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
+  c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
+  c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
+  adm |-> [ultimo |-> 0, ultimaFecha |-> 0],
+  anu |-> [ultimo |-> 0, ultimaFecha |-> 0] ]
+/\ reloj = 1
+/\ anulaciones = 0
+/\ registradas = {1}
+
+State 3: <Tic line 98, col 8 to line 100, col 114 of module Correlativos>
+/\ intentos = [c1 |-> 1, c2 |-> 0, c3 |-> 0]
+/\ docs = <<>>
+/\ caidas = 0
+/\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
+  c2 |-> [n |-> 0, aut |-> 0],
+  c3 |-> [n |-> 0, aut |-> 0] ]
+/\ hoy = [c1 |-> 1, c2 |-> 0, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
   c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
@@ -62,40 +86,16 @@ State 2: <Tic line 92, col 8 to line 94, col 114 of module Correlativos>
 /\ anulaciones = 0
 /\ registradas = {1}
 
-State 3: <Empezar("c2") line 105, col 3 to line 109, col 97 of module Correlativos>
-/\ intentos = [c1 |-> 0, c2 |-> 1, c3 |-> 0]
+State 4: <Tic line 98, col 8 to line 100, col 114 of module Correlativos>
+/\ intentos = [c1 |-> 1, c2 |-> 0, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
 /\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
   c2 |-> [n |-> 0, aut |-> 0],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 0, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
-  c2 |-> "bloquear",
-  c3 |-> "listo",
-  adm |-> "listo",
-  anu |-> "listo" ]
-/\ serie = [ultimo |-> 0, ultimaFecha |-> 0]
-/\ candado = "nadie"
-/\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  adm |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  anu |-> [ultimo |-> 0, ultimaFecha |-> 0] ]
-/\ reloj = 2
-/\ anulaciones = 0
-/\ registradas = {1}
-
-State 4: <Tic line 92, col 8 to line 94, col 114 of module Correlativos>
-/\ intentos = [c1 |-> 0, c2 |-> 1, c3 |-> 0]
-/\ docs = <<>>
-/\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
-  c2 |-> [n |-> 0, aut |-> 0],
-  c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 0, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
-  c2 |-> "bloquear",
+/\ hoy = [c1 |-> 1, c2 |-> 0, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
+  c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
@@ -110,14 +110,14 @@ State 4: <Tic line 92, col 8 to line 94, col 114 of module Correlativos>
 /\ anulaciones = 0
 /\ registradas = {1}
 
-State 5: <Empezar("c1") line 105, col 3 to line 109, col 97 of module Correlativos>
+State 5: <Empezar("c2") line 112, col 3 to line 116, col 97 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
 /\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
   c2 |-> [n |-> 0, aut |-> 0],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
 /\ pc = [ c1 |-> "bloquear",
   c2 |-> "bloquear",
   c3 |-> "listo",
@@ -134,14 +134,14 @@ State 5: <Empezar("c1") line 105, col 3 to line 109, col 97 of module Correlativ
 /\ anulaciones = 0
 /\ registradas = {1}
 
-State 6: <AdmBloquear line 183, col 3 to line 187, col 103 of module Correlativos>
+State 6: <AdmBloquear line 197, col 3 to line 201, col 103 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
 /\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
   c2 |-> [n |-> 0, aut |-> 0],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
 /\ pc = [ c1 |-> "bloquear",
   c2 |-> "bloquear",
   c3 |-> "listo",
@@ -158,14 +158,14 @@ State 6: <AdmBloquear line 183, col 3 to line 187, col 103 of module Correlativo
 /\ anulaciones = 0
 /\ registradas = {1}
 
-State 7: <AdmRegistrar line 191, col 3 to line 196, col 90 of module Correlativos>
+State 7: <AdmRegistrar line 205, col 3 to line 210, col 90 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
 /\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
   c2 |-> [n |-> 0, aut |-> 0],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
 /\ pc = [ c1 |-> "bloquear",
   c2 |-> "bloquear",
   c3 |-> "listo",
@@ -182,21 +182,21 @@ State 7: <AdmRegistrar line 191, col 3 to line 196, col 90 of module Correlativo
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 8: <Bloquear("c1") line 114, col 3 to line 119, col 96 of module Correlativos>
+State 8: <Bloquear("c2") line 122, col 3 to line 128, col 91 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
 /\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
   c2 |-> [n |-> 0, aut |-> 0],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "elegir",
-  c2 |-> "bloquear",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
+  c2 |-> "elegir",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
 /\ serie = [ultimo |-> 0, ultimaFecha |-> 0]
-/\ candado = "c1"
+/\ candado = "c2"
 /\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
@@ -206,21 +206,21 @@ State 8: <Bloquear("c1") line 114, col 3 to line 119, col 96 of module Correlati
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 9: <Elegir("c1") line 127, col 3 to line 144, col 86 of module Correlativos>
+State 9: <Elegir("c2") line 136, col 3 to line 153, col 86 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 0, aut |-> 0],
+/\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "insertar",
-  c2 |-> "bloquear",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
+  c2 |-> "insertar",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
 /\ serie = [ultimo |-> 0, ultimaFecha |-> 0]
-/\ candado = "c1"
+/\ candado = "c2"
 /\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
@@ -230,21 +230,21 @@ State 9: <Elegir("c1") line 127, col 3 to line 144, col 86 of module Correlativo
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 10: <Insertar("c1") line 148, col 3 to line 150, col 112 of module Correlativos>
+State 10: <Insertar("c2") line 159, col 3 to line 161, col 112 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<>>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 0, aut |-> 0],
+/\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "confirmar",
-  c2 |-> "bloquear",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
+  c2 |-> "confirmar",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
 /\ serie = [ultimo |-> 0, ultimaFecha |-> 0]
-/\ candado = "c1"
+/\ candado = "c2"
 /\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
@@ -254,16 +254,16 @@ State 10: <Insertar("c1") line 148, col 3 to line 150, col 112 of module Correla
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 11: <Confirmar("c1") line 157, col 3 to line 166, col 90 of module Correlativos>
+State 11: <Confirmar("c2") line 170, col 3 to line 180, col 90 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<[n |-> 3, aut |-> 2, fecha |-> 3, estado |-> "EMITIDO", confirmado |-> 3]>>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 0, aut |-> 0],
+/\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
-  c2 |-> "bloquear",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "bloquear",
+  c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
@@ -278,23 +278,23 @@ State 11: <Confirmar("c1") line 157, col 3 to line 166, col 90 of module Correla
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 12: <Bloquear("c2") line 114, col 3 to line 119, col 96 of module Correlativos>
+State 12: <Bloquear("c1") line 122, col 3 to line 128, col 91 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<[n |-> 3, aut |-> 2, fecha |-> 3, estado |-> "EMITIDO", confirmado |-> 3]>>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 0, aut |-> 0],
+/\ eleccion = [ c1 |-> [n |-> 0, aut |-> 0],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
-  c2 |-> "elegir",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "elegir",
+  c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
 /\ serie = [ultimo |-> 3, ultimaFecha |-> 3]
-/\ candado = "c2"
-/\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  c2 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+/\ candado = "c1"
+/\ leido = [ c1 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+  c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   adm |-> [ultimo |-> 0, ultimaFecha |-> 0],
   anu |-> [ultimo |-> 0, ultimaFecha |-> 0] ]
@@ -302,23 +302,23 @@ State 12: <Bloquear("c2") line 114, col 3 to line 119, col 96 of module Correlat
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 13: <Elegir("c2") line 127, col 3 to line 144, col 86 of module Correlativos>
+State 13: <Elegir("c1") line 136, col 3 to line 153, col 86 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<[n |-> 3, aut |-> 2, fecha |-> 3, estado |-> "EMITIDO", confirmado |-> 3]>>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 4, aut |-> 2],
+/\ eleccion = [ c1 |-> [n |-> 4, aut |-> 2],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
-  c2 |-> "insertar",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "insertar",
+  c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
 /\ serie = [ultimo |-> 3, ultimaFecha |-> 3]
-/\ candado = "c2"
-/\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  c2 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+/\ candado = "c1"
+/\ leido = [ c1 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+  c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   adm |-> [ultimo |-> 0, ultimaFecha |-> 0],
   anu |-> [ultimo |-> 0, ultimaFecha |-> 0] ]
@@ -326,23 +326,23 @@ State 13: <Elegir("c2") line 127, col 3 to line 144, col 86 of module Correlativ
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 14: <Insertar("c2") line 148, col 3 to line 150, col 112 of module Correlativos>
+State 14: <Insertar("c1") line 159, col 3 to line 161, col 112 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = <<[n |-> 3, aut |-> 2, fecha |-> 3, estado |-> "EMITIDO", confirmado |-> 3]>>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 4, aut |-> 2],
+/\ eleccion = [ c1 |-> [n |-> 4, aut |-> 2],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
-/\ pc = [ c1 |-> "listo",
-  c2 |-> "confirmar",
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
+/\ pc = [ c1 |-> "confirmar",
+  c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
 /\ serie = [ultimo |-> 3, ultimaFecha |-> 3]
-/\ candado = "c2"
-/\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  c2 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+/\ candado = "c1"
+/\ leido = [ c1 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+  c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   adm |-> [ultimo |-> 0, ultimaFecha |-> 0],
   anu |-> [ultimo |-> 0, ultimaFecha |-> 0] ]
@@ -350,24 +350,24 @@ State 14: <Insertar("c2") line 148, col 3 to line 150, col 112 of module Correla
 /\ anulaciones = 0
 /\ registradas = {1, 2}
 
-State 15: <Confirmar("c2") line 157, col 3 to line 166, col 90 of module Correlativos>
+State 15: <Confirmar("c1") line 170, col 3 to line 180, col 90 of module Correlativos>
 /\ intentos = [c1 |-> 1, c2 |-> 1, c3 |-> 0]
 /\ docs = << [n |-> 3, aut |-> 2, fecha |-> 3, estado |-> "EMITIDO", confirmado |-> 3],
-   [n |-> 4, aut |-> 2, fecha |-> 2, estado |-> "EMITIDO", confirmado |-> 3] >>
+   [n |-> 4, aut |-> 2, fecha |-> 1, estado |-> "EMITIDO", confirmado |-> 3] >>
 /\ caidas = 0
-/\ eleccion = [ c1 |-> [n |-> 3, aut |-> 2],
-  c2 |-> [n |-> 4, aut |-> 2],
+/\ eleccion = [ c1 |-> [n |-> 4, aut |-> 2],
+  c2 |-> [n |-> 3, aut |-> 2],
   c3 |-> [n |-> 0, aut |-> 0] ]
-/\ hoy = [c1 |-> 3, c2 |-> 2, c3 |-> 0]
+/\ hoy = [c1 |-> 1, c2 |-> 3, c3 |-> 0]
 /\ pc = [ c1 |-> "listo",
   c2 |-> "listo",
   c3 |-> "listo",
   adm |-> "listo",
   anu |-> "listo" ]
-/\ serie = [ultimo |-> 4, ultimaFecha |-> 2]
+/\ serie = [ultimo |-> 4, ultimaFecha |-> 1]
 /\ candado = "nadie"
-/\ leido = [ c1 |-> [ultimo |-> 0, ultimaFecha |-> 0],
-  c2 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+/\ leido = [ c1 |-> [ultimo |-> 3, ultimaFecha |-> 3],
+  c2 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   c3 |-> [ultimo |-> 0, ultimaFecha |-> 0],
   adm |-> [ultimo |-> 0, ultimaFecha |-> 0],
   anu |-> [ultimo |-> 0, ultimaFecha |-> 0] ]
