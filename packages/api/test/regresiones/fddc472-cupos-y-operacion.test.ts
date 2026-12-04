@@ -12,7 +12,7 @@
  */
 import fc from 'fast-check';
 import { AlmacenPostgres } from '@factura-hn/postgres';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { ejecutarConsola } from '../../src/consola';
@@ -74,14 +74,14 @@ describe.skipIf(!URL_PG)('fddc472', () => {
           const antes = new Date(t.getTime() - atrasoSegundos * 1000);
           const caso = `cupo ${cupo}, ${altas} altas, reloj atrasado ${atrasoSegundos} s`;
           if (cupo === 'por_origen') {
-            const origen = `origen-${randomUUID()}`;
+            const origen = randomBytes(16).toString('hex');
             for (let i = 0; i < altas; i++) expect(await pedir(t, origen, altas, 1_000_000), caso).toBe('ok');
             expect(await pedir(antes, origen, altas, 1_000_000), caso).toBe('por_origen');
           } else {
             const vigentes = (await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM api_demo_entornos WHERE expira > $1', [antes])).rows[0]!.n;
             const maximo = vigentes + altas;
-            for (let i = 0; i < altas; i++) expect(await pedir(t, `origen-${randomUUID()}`, 1_000, maximo), caso).toBe('ok');
-            expect(await pedir(antes, `origen-${randomUUID()}`, 1_000, maximo), caso).toBe('global');
+            for (let i = 0; i < altas; i++) expect(await pedir(t, randomBytes(16).toString('hex'), 1_000, maximo), caso).toBe('ok');
+            expect(await pedir(antes, randomBytes(16).toString('hex'), 1_000, maximo), caso).toBe('global');
           }
         },
       ),
