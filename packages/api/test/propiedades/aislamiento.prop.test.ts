@@ -228,7 +228,9 @@ conPostgres('aislamiento entre tenants en la API', () => {
           expect(porTenant[t]!.map((x) => `${x.numero} ${x.estado}`).sort(), `entregas del tenant ${t}, caso ${caso}`).toEqual(esperadas);
         }
       }),
-      { numRuns: corridas(0.05) },
+      // Los tenants y el modelo siguen de un caso al otro: reducir el contraejemplo lo correría sobre otro estado.
+      // Se informa el primer caso que falla, tal cual.
+      { numRuns: corridas(0.05), endOnFailure: true },
     );
   }, TIEMPO * 100);
 });

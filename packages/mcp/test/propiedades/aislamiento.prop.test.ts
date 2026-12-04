@@ -37,8 +37,11 @@ interface Resultado {
 }
 interface DocModelo {
   estado: 'EMITIDO' | 'ANULADO';
+  /** Notas vigentes (no anuladas) que lo modifican. */
   notas: number;
   total: number;
+  /** De una nota: el número del documento que modifica. */
+  original?: string;
 }
 interface Conexion {
   cliente: Client;
@@ -177,7 +180,7 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
                 expect(r.isError, `${contexto}: ${r.content[0]?.text}`).toBeFalsy();
                 const doc = documentoDe(r)!;
                 expect(doc.numero, contexto).toBe(numeroDe('06', emitidos(t, '06') + 1));
-                modelo[t]!.set(doc.numero, { estado: 'EMITIDO', notas: 0, total: doc.totales.total });
+                modelo[t]!.set(doc.numero, { estado: 'EMITIDO', notas: 0, total: doc.totales.total, original: numeroOriginal });
                 original.notas++;
                 tocados.add(doc.numero);
               }
@@ -200,6 +203,8 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
                 expect(r.isError, `${contexto}: ${r.content[0]?.text}`).toBeFalsy();
                 expect(documentoDe(r)!.estado, contexto).toBe('ANULADO');
                 propio.estado = 'ANULADO';
+                // Una nota anulada deja de contar: su original ya se puede anular (Art. 41).
+                if (propio.original) modelo[t]!.get(propio.original)!.notas--;
               } else {
                 expect(r.isError, contexto).toBe(true);
                 if (!propio) expect(r.content[0]!.text, contexto).toMatch(/NO_ENCONTRADO|No existe/);
@@ -251,7 +256,9 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
           }
         }
       }),
-      { numRuns: corridas(0.05) },
+      // Los tenants y el modelo siguen de un caso al otro: reducir el contraejemplo lo correría sobre otro estado.
+      // Se informa el primer caso que falla, tal cual.
+      { numRuns: corridas(0.05), endOnFailure: true },
     );
   }, TIEMPO * 100);
 });

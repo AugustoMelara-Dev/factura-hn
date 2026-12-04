@@ -19,8 +19,9 @@ if (!URL_PG) console.warn('[@factura-hn/api] FHN_PG_URL no está definido: se om
 const centavos = (c: number) => `${Math.floor(c / 100)}.${String(c % 100).padStart(2, '0')}`;
 const linea = fc.record({
   descripcion: fc.constantFrom('Martillo', 'Clavos 1 lb', 'Cemento'),
-  cantidad: fc.integer({ min: 1, max: 5 }),
-  precioUnitario: fc.integer({ min: 1, max: 150_000 }).map(centavos),
+  // Hasta 3 líneas de 2 × L 1,400 con 18 %: no pasa de L 10,000, el tope de consumidor final (Art. 11).
+  cantidad: fc.integer({ min: 1, max: 2 }),
+  precioUnitario: fc.integer({ min: 1, max: 140_000 }).map(centavos),
   isv: fc.constantFrom('ISV15', 'ISV18', 'EXENTO'),
 });
 const documento = fc.record({ lineas: fc.array(linea, { minLength: 1, maxLength: 3 }), preciosIncluyenISV: fc.boolean() });
