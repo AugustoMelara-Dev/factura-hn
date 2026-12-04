@@ -4,7 +4,8 @@
  * Tres tenants comparten a propósito el CAI ficticio (misma marca), el punto y la serie, así que sus documentos tienen
  * los mismos números. Cada uno se conecta con su token del MCP (una llave `solo_mcp`, como la que crea la API). Cada
  * caso genera de 1 a 8 operaciones por las herramientas (emitir, nota de crédito, consultar, anular, estado del CAI,
- * libro de ventas) y por intentos de usar la sesión de otro tenant con el token o la llave propia. Se comprueba:
+ * libro de ventas) y por intentos de usar la sesión de otro tenant con el token o la llave propia (Bearer).
+ * Se comprueba:
  * - ninguna respuesta contiene datos de otro tenant (cada tenant marca sus líneas y su cliente con su nombre);
  * - consultar un número que solo existe en otro tenant es NO_ENCONTRADO; si existe en ambos, se ve el propio;
  * - anular y emitir notas solo afectan al tenant que llama (estado y correlativos de los demás, sin cambios);
@@ -56,7 +57,7 @@ const operacion = fc.oneof(
   { weight: 2, arbitrary: fc.record({ op: fc.constant('anular' as const), indice: fc.nat() }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('estado' as const) }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('libro' as const) }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('robo' as const), victima: fc.nat({ max: 2 }), conBearer: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('robo' as const), victima: fc.nat({ max: 2 }), conLlave: fc.boolean() }) },
 );
 const caso = fc.array(fc.record({ tenant: fc.nat({ max: 2 }), accion: operacion }), { minLength: 1, maxLength: 8 });
 
@@ -84,7 +85,7 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
         "INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, solo_mcp) VALUES ($1, $2, $3, 'admin', 'MCP de prueba', true)",
         [prefijo, t.tenant, hash],
       );
-      const transporte = new StreamableHTTPClientTransport(new URL(`${mcp.url}/mcp/${token}`));
+      const transporte = new StreamableHTTPClientTransport(new URL(`${mcp.url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } });
       const cliente = new Client({ name: 'asistente', version: '1.0.0' });
       await cliente.connect(transporte);
       conexiones.push({ cliente, sesion: transporte.sessionId!, token, llave });
@@ -225,14 +226,13 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
               break;
             }
             case 'robo': {
-              // La sesión de la víctima con el token (en la URL) o la llave (Bearer) de quien llama: 404.
+              // La sesión de la víctima con el token o la llave de quien llama (Bearer): 404.
               const v = a.victima === t ? (t + 1) % NOMBRES.length : a.victima;
               const lista = candidatos('01');
               const cuerpo = JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'consultar_documento', arguments: { numero: lista[0] } } });
               const cabeceras = { ...ACEPTA, 'mcp-session-id': conexiones[v]!.sesion, 'mcp-protocol-version': '2025-06-18' };
-              const respuesta = a.conBearer
-                ? await fetch(`${mcp.url}/mcp`, { method: 'POST', headers: { ...cabeceras, authorization: `Bearer ${conexiones[t]!.llave}` }, body: cuerpo })
-                : await fetch(`${mcp.url}/mcp/${conexiones[t]!.token}`, { method: 'POST', headers: cabeceras, body: cuerpo });
+              const credencial = a.conLlave ? conexiones[t]!.llave : conexiones[t]!.token;
+              const respuesta = await fetch(`${mcp.url}/mcp`, { method: 'POST', headers: { ...cabeceras, authorization: `Bearer ${credencial}` }, body: cuerpo });
               const texto = await respuesta.text();
               expect(respuesta.status, `${contexto}: ${texto.slice(0, 200)}`).toBe(404);
               expect(texto, contexto).not.toContain(NOMBRES[v]);

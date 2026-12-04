@@ -31,7 +31,7 @@ const credencial = fc.constantFrom('admin', '001', '002');
 /** Documento elegido de cualquier tenant (los números chocan) o un número que quizá nadie emitió. */
 const eleccion = fc.record({ de: fc.integer({ min: 0, max: TENANTS - 1 }), indice: fc.nat(), punto: fc.constantFrom('001', '002'), correlativo: fc.integer({ min: 1, max: 40 }) });
 const operacion = fc.oneof(
-  { weight: 4, arbitrary: fc.record({ op: fc.constant('emitir' as const), t: fc.nat({ max: TENANTS - 1 }), cred: credencial, punto: fc.constantFrom('001', '002'), centavos: fc.integer({ min: 1, max: 900_000 }) }) },
+  { weight: 4, arbitrary: fc.record({ op: fc.constant('emitir' as const), t: fc.nat({ max: TENANTS - 1 }), cred: credencial, punto: fc.constantFrom('001', '002'), centavos: fc.integer({ min: 1, max: 869_000 }) }) },
   { weight: 4, arbitrary: fc.record({ op: fc.constant('leer' as const), t: fc.nat({ max: TENANTS - 1 }), cred: credencial, doc: eleccion, pdf: fc.boolean(), formato: fc.constantFrom('carta', 'ticket') }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant('anular' as const), t: fc.nat({ max: TENANTS - 1 }), doc: eleccion }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('listar' as const), t: fc.nat({ max: TENANTS - 1 }), cred: credencial }) },
@@ -106,6 +106,7 @@ conPostgres('aislamiento entre tenants en la API', () => {
               emisionesDelCaso.set(o.t, k + 1);
               // La misma clave en cada tenant: el k-ésimo de cada uno choca con el k-ésimo de los demás.
               const clave = `aislamiento-${caso}-${k}`;
+              // Hasta L 8,690 más el 15 %: no pasa de L 10,000, el tope de consumidor final (Art. 11).
               const precio = `${Math.floor(o.centavos / 100)}.${String(o.centavos % 100).padStart(2, '0')}`;
               const r = await api(o.t, o.cred)('POST', '/v1/documentos', {
                 establecimiento: '000', puntoEmision: punto,
