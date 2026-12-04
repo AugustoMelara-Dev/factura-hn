@@ -303,6 +303,19 @@ const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({ desc
 const seguridad = [{ llave: [] }];
 
 /** Rutas de la representación impresa de un documento emitido. */
+/**
+ * `valor` con las claves de cada objeto en el orden de `molde` (las que no están en el molde, al final). Los valores
+ * son siempre los de `valor`.
+ */
+function enOrdenDe(valor: unknown, molde: unknown): unknown {
+  if (Array.isArray(valor)) return valor.map((v, i) => enOrdenDe(v, Array.isArray(molde) ? molde[i] : undefined));
+  if (valor === null || typeof valor !== 'object') return valor;
+  const v = valor as Record<string, unknown>;
+  const m = molde !== null && typeof molde === 'object' && !Array.isArray(molde) ? (molde as Record<string, unknown>) : {};
+  const claves = [...Object.keys(m).filter((k) => Object.hasOwn(v, k)), ...Object.keys(v).filter((k) => !Object.hasOwn(m, k))];
+  return Object.fromEntries(claves.map((k) => [k, enOrdenDe(v[k], m[k])]));
+}
+
 const conEnlaces = <R extends { documento: { numero: string } }>(r: R) => ({
   ...r,
   enlaces: {
@@ -1406,6 +1419,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
           const doc = await almacen.transaccion((tx) => tx.buscarDocumento(numero));
           if (!doc) throw new Error(`Idempotencia: el documento ${numero} de una clave compactada no está en el almacén.`);
           respuestaPrevia = { documento: doc };
+        } else if (respuestaPrevia.documento) {
+          // La copia va en jsonb, que reordena las claves. Se devuelven en el orden del documento fiscal (columna
+          // json, el mismo de la respuesta original) para que la respuesta repetida sea idéntica byte a byte.
+          const previo = respuestaPrevia.documento as { numero: string };
+          const doc = await almacen.transaccion((tx) => tx.buscarDocumento(previo.numero));
+          if (doc) respuestaPrevia = { documento: enOrdenDe(previo, doc) };
         }
         c.header('Idempotency-Replayed', 'true');
         return c.json(conEnlaces(respuestaPrevia as { documento: { numero: string } }) as unknown as z.infer<typeof S.RespuestaEmision>, 201);
