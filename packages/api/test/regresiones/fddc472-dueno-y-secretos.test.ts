@@ -83,7 +83,8 @@ describe.skipIf(!URL_PG)('fddc472: dueño sin superusuario, datos reales y secre
             await s.cerrar();
             return null;
           }, (e: Error) => e.message);
-          if (tenants.some((t) => t.activo)) expect(error, JSON.stringify(tenants)).toMatch(/otros negocios|FHN_MODO=alojado/);
+          // Sin error, el arranque siguió con negocios ajenos (se compara la cadena vacía para que la falla sea legible).
+          if (tenants.some((t) => t.activo)) expect(error ?? '', JSON.stringify(tenants)).toMatch(/otros negocios|FHN_MODO=alojado/);
           else expect(error).toBeNull();
         },
       ),
