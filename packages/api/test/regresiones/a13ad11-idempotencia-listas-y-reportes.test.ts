@@ -3,6 +3,8 @@
  *
  * - B189: los reintentos simultáneos con la misma clave de idempotencia solo se comprobaban antes de la
  *   transacción: con el rango casi agotado, los perdedores fallaban en vez de recibir el documento ganador.
+ * - B197: el cupo global de altas demo por minuto se comprobaba antes de la transacción y se gastaba después: altas
+ *   simultáneas lo superaban.
  * - B192: llaves, webhooks y autorizaciones se listaban sin paginar, con `hayMas: false` fijo.
  * - B203: al arrancar en modo demo se migraba con el dueño antes de revisar si la base tenía datos reales.
  * - B204: la última parte de un reporte salía antes de confirmar la auditoría: el cliente recibía el archivo
@@ -15,6 +17,8 @@ import fc from 'fast-check';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
+import { crearApp } from '../../src/app';
+import { leerConfigDemo } from '../../src/demo';
 import { TAMANO_PARTE, transmitir } from '../../src/reportes';
 import { migrarApi } from '../../src/esquema';
 import { crearTenant } from '../../src/operador';
@@ -184,6 +188,28 @@ describe.skipIf(!URL_PG)('a13ad11', () => {
         },
       ),
       { seed: 192_0001, numRuns: 10 },
+    );
+  }, 300_000);
+
+  it('B197: altas demo simultáneas desde direcciones distintas no superan el cupo global por minuto', async () => {
+    const pool = await poolPrueba();
+    await fc.assert(
+      fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 1, max: 4 }), async (cupo, sobran) => {
+        const demo = leerConfigDemo({
+          FHN_DEMO_SECRETO: 'd'.repeat(40), FHN_DEMO_CREACIONES_POR_MINUTO: String(cupo), FHN_DEMO_ENTORNOS_POR_IP: '100', FHN_DEMO_MAX_ENTORNOS: '100000',
+        });
+        const app = crearApp({ pool, modo: 'demo', rol: ROL, cofre: new CofreSecretos(Buffer.alloc(32, 7).toString('base64')), demo, registrar: () => undefined });
+        const rs = await Promise.all(
+          Array.from({ length: cupo + sobran }, (_, i) =>
+            app.request('/v1/demo/entornos', { method: 'POST' }, { incoming: { socket: { remoteAddress: `198.51.100.${i + 1}` } } }),
+          ),
+        );
+        const estados = rs.map((r) => r.status).sort();
+        const caso = `cupo ${cupo} por minuto, ${cupo + sobran} altas simultáneas`;
+        expect(estados.filter((e) => e === 201).length, `${caso}: ${estados.join(',')}`).toBe(cupo);
+        expect(estados.filter((e) => e !== 201).every((e) => e === 429), `${caso}: ${estados.join(',')}`).toBe(true);
+      }),
+      { seed: 197_0001, numRuns: 6 },
     );
   }, 300_000);
 
