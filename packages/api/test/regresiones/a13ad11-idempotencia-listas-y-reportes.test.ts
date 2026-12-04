@@ -3,6 +3,8 @@
  *
  * - B189: los reintentos simultáneos con la misma clave de idempotencia solo se comprobaban antes de la
  *   transacción: con el rango casi agotado, los perdedores fallaban en vez de recibir el documento ganador.
+ * - B195: una escritura de un entorno demo admitida mientras la purga lo borraba no revalidaba su vigencia y dejaba
+ *   filas huérfanas.
  * - B197: el cupo global de altas demo por minuto se comprobaba antes de la transacción y se gastaba después: altas
  *   simultáneas lo superaban.
  * - B192: llaves, webhooks y autorizaciones se listaban sin paginar, con `hayMas: false` fijo.
@@ -13,14 +15,16 @@
  * - B206: reenviar una entrega PENDIENTE que el despacho tenía arrendada adelantaba `proximo` (y no soltaba el
  *   arriendo al reprogramar una entrega vencida), lo que abría la puerta a un doble envío.
  */
+import { TABLAS_FISCALES } from '@factura-hn/postgres';
 import fc from 'fast-check';
+import { autorizacionDemo } from 'factura-hn/demo';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
-import { leerConfigDemo } from '../../src/demo';
+import { configDemo, leerConfigDemo } from '../../src/demo';
 import { TAMANO_PARTE, transmitir } from '../../src/reportes';
-import { migrarApi } from '../../src/esquema';
+import { migrarApi, TABLAS_API_FORZADAS, TABLAS_API_SIN_FORZAR } from '../../src/esquema';
 import { crearTenant } from '../../src/operador';
 import { arrancar } from '../../src/servidor';
 import { CofreSecretos, despacharWebhooks } from '../../src/webhooks';
@@ -188,6 +192,56 @@ describe.skipIf(!URL_PG)('a13ad11', () => {
         },
       ),
       { seed: 192_0001, numRuns: 10 },
+    );
+  }, 300_000);
+
+  it('B195: una escritura admitida mientras la purga borra el entorno demo se rechaza y no deja filas huérfanas', async () => {
+    const pool = await poolPrueba();
+    // Un reloj anterior a todo: la API ve el entorno vigente y la purga (con el reloj de la base) lo ve vencido.
+    const reloj = new Date('1050-03-01T15:00:00Z');
+    const app = crearApp({
+      pool, rol: ROL, modo: 'demo', reloj: () => reloj, registrar: () => undefined,
+      demo: configDemo({ maxEntornos: 100_000, entornosPorIp: 100 }),
+      cofre: new CofreSecretos(Buffer.alloc(32, 13).toString('base64')),
+    });
+    const tablas = [...TABLAS_FISCALES, ...TABLAS_API_FORZADAS, ...TABLAS_API_SIN_FORZAR, 'api_tenants_indice'];
+    await fc.assert(
+      fc.asyncProperty(fc.constantFrom('autorizacion', 'documento'), fc.integer({ min: 50, max: 400 }), fc.integer({ min: 1, max: 250 }), async (escritura, esperaMs, octeto) => {
+        const alta = await app.request('/v1/demo/entornos', { method: 'POST' }, { incoming: { socket: { remoteAddress: `198.51.100.${octeto}` } } });
+        expect(alta.status).toBe(201);
+        const { llave, entorno } = (await alta.json()) as { llave: string; entorno: { id: string; expira: string } };
+        const headers = { authorization: `Bearer ${llave}`, 'content-type': 'application/json' };
+        // El último uso ya marcado: la autenticación no intenta actualizar la llave que la purga tiene bloqueada.
+        expect((await app.request('/v1/autorizaciones', { headers })).status).toBe(200);
+        const purga = await pool.connect();
+        let respuesta: Promise<Response> | undefined;
+        try {
+          await purga.query('BEGIN');
+          await purga.query("SELECT set_config('role', $1, true), set_config('factura_hn.tenant', $2, true)", [ROL, entorno.id]);
+          expect((await purga.query<{ n: number }>('SELECT fhn_api_purgar_demo($1, 100) AS n', [entorno.expira])).rows[0]!.n).toBeGreaterThan(0);
+          respuesta = Promise.resolve(escritura === 'autorizacion'
+            ? app.request('/v1/autorizaciones', { method: 'POST', headers, body: JSON.stringify(autorizacionDemo({ hoy: reloj, puntoEmision: '002', renovacion: true })) })
+            : app.request('/v1/documentos', { method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() }, body: JSON.stringify(venta()) }));
+          await espera(esperaMs);
+          await purga.query('COMMIT');
+          const r = await respuesta;
+          const caso = `${escritura} con la purga confirmada a los ${esperaMs} ms`;
+          expect(r.status, `${caso}: ${(await r.clone().text()).slice(0, 200)}`).toBe(401);
+          await purga.query('BEGIN');
+          await purga.query("SELECT set_config('factura_hn.tenant', $1, true)", [entorno.id]);
+          const { rows } = await purga.query<{ tabla: string; filas: number }>(
+            tablas.map((t) => `SELECT '${t}' AS tabla, count(*)::int AS filas FROM ${t} WHERE tenant = $1`).join(' UNION ALL '),
+            [entorno.id],
+          );
+          await purga.query('ROLLBACK');
+          expect(rows.filter((f) => f.filas !== 0), caso).toEqual([]);
+        } finally {
+          await purga.query('ROLLBACK').catch(() => undefined);
+          purga.release();
+          await respuesta?.catch(() => undefined);
+        }
+      }),
+      { seed: 195_0001, numRuns: 8 },
     );
   }, 300_000);
 
