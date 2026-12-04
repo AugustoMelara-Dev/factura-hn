@@ -302,7 +302,6 @@ const respuestasError = respuestasDe(400, 401, 403, 413, 422, 429, 500);
 const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({ description, content: { 'application/json': { schema } } });
 const seguridad = [{ llave: [] }];
 
-/** Rutas de la representación impresa de un documento emitido. */
 /**
  * `valor` con las claves de cada objeto en el orden de `molde` (las que no están en el molde, al final). Los valores
  * son siempre los de `valor`.
@@ -316,7 +315,8 @@ function enOrdenDe(valor: unknown, molde: unknown): unknown {
   return Object.fromEntries(claves.map((k) => [k, enOrdenDe(v[k], m[k])]));
 }
 
-const conEnlaces = <R extends { documento: { numero: string } }>(r: R) => ({
+/** Rutas de la representación impresa de un documento emitido. */
+const conEnlaces =<R extends { documento: { numero: string } }>(r: R) => ({
   ...r,
   enlaces: {
     pdf: `/v1/documentos/${r.documento.numero}.pdf`,
