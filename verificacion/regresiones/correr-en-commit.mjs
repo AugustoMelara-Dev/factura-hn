@@ -20,14 +20,16 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
-const [commit, paquete, ...pruebas] = process.argv.slice(2);
-if (!commit || !paquete || pruebas.length === 0) {
+const [commitPedido, paquete, ...pruebas] = process.argv.slice(2);
+if (!commitPedido || !paquete || pruebas.length === 0) {
   console.error('Uso: correr-en-commit.mjs <commit> <paquete> <archivo>…');
   process.exit(2);
 }
 const raiz = resolve(new URL('../..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+// Solo pnpm necesita la shell en Windows (es un .cmd). git y tar van sin shell: cmd.exe se come el «^» de «<hash>^» y
+// se correría el commit de la corrección en vez de su padre.
 const correr = (cmd, args, cwd, extra = {}) =>
-  spawnSync(cmd, args, { cwd, encoding: 'utf8', shell: process.platform === 'win32', env: { ...process.env, ...extra } });
+  spawnSync(cmd, args, { cwd, encoding: 'utf8', shell: process.platform === 'win32' && cmd === 'pnpm', env: { ...process.env, ...extra } });
 
 /** Corre SQL de administración con el pg del monorepo, sin depender de psql. */
 async function admin(sql) {
@@ -40,6 +42,13 @@ async function admin(sql) {
     await c.end();
   }
 }
+const resuelto = correr('git', ['rev-parse', '--verify', `${commitPedido}^{commit}`], raiz);
+if (resuelto.status !== 0) {
+  console.error(`No existe el commit ${commitPedido}: ${resuelto.stderr}`);
+  process.exit(2);
+}
+const commit = resuelto.stdout.trim();
+
 let urlPg;
 let base;
 if (process.env.FHN_PG_URL) {
@@ -89,7 +98,7 @@ try {
     const r = correr('pnpm', ['exec', 'vitest', 'run', rel], join(dir, 'packages', paquete), urlPg ? { FHN_PG_URL: urlPg } : {});
     const salida = `${r.stdout}\n${r.stderr}`;
     const cola = salida.split('\n').filter((l) => /✓|×|FAIL|Tests|Seed|seed|Counterexample|Error/.test(l)).slice(-12);
-    console.log(JSON.stringify({ commit, prueba: rel, paso: r.status === 0, cola }));
+    console.log(JSON.stringify({ commit: commitPedido, resuelto: commit, prueba: rel, paso: r.status === 0, cola }));
   }
 } finally {
   rmSync(temporal, { recursive: true, force: true });
