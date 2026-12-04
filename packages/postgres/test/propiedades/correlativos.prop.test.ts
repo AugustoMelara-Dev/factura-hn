@@ -85,6 +85,10 @@ function baseSQLite(): Base {
     cajas: (n) =>
       Array.from({ length: n }, () => {
         const db = new DatabaseSync(ruta);
+        // WAL con synchronous = NORMAL: el COMMIT no espera al fsync (con FULL, cada caso tarda diez veces más en
+        // Windows). No cambia los bloqueos ni la visibilidad entre conexiones, que es lo que se prueba; una caída del
+        // sistema operativo (lo único que el fsync cubre) no se simula aquí.
+        db.exec('PRAGMA synchronous = NORMAL');
         abiertas.push(db);
         return new AlmacenSQLite(db);
       }),
@@ -189,7 +193,7 @@ async function probar(c: Caso, base: Base): Promise<void> {
 
 describe('correlativos: concurrencia y reinicios', () => {
   it('SQLite: varias conexiones al mismo archivo, cierre y reapertura', async () => {
-    await fc.assert(fc.asyncProperty(caso, (c) => probar(c, baseSQLite())), { numRuns: corridas(0.25) });
+    await fc.assert(fc.asyncProperty(caso, (c) => probar(c, baseSQLite())));
   }, TIEMPO * 20);
 
   it.skipIf(!URL_PG)('Postgres: varios pools sobre un tenant, otras conexiones tras reiniciar', async () => {

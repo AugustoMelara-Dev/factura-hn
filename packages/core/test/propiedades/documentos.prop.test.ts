@@ -7,7 +7,7 @@
  */
 import { describe, it } from 'vitest';
 import { AlmacenFiscalMemoria } from '../../src';
-import { corridas, fc, TIEMPO } from './config';
+import { fc, TIEMPO } from './config';
 import { ejecutar, secuencias, verificarInvariantes } from './secuencias';
 
 describe('documentos reales: secuencias generadas sobre el almacén en memoria', () => {
@@ -17,7 +17,6 @@ describe('documentos reales: secuencias generadas sobre el almacén en memoria',
         const almacenes = [new AlmacenFiscalMemoria(), new AlmacenFiscalMemoria()];
         verificarInvariantes(await ejecutar(s, { almacen: (t) => almacenes[t]! }));
       }),
-      { numRuns: corridas(0.5) },
     );
   }, TIEMPO * 2);
 });
