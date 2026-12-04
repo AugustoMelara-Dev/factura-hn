@@ -73,10 +73,24 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
 
   beforeAll(async () => {
     const pool = await poolPrueba();
-    const app = appPropiedades(pool);
-    const fetchApp = ((e: RequestInfo | URL, init?: RequestInit) => app.fetch(e instanceof Request ? e : new Request(e, init))) as typeof fetch;
+    // Los errores internos de la API y del MCP quedan en la salida: un 502 del MCP se explica con ellos.
+    const app = appPropiedades(pool, { registrar: (m, e) => console.error('[API]', m, e) });
+    const fetchApp = (async (e: RequestInfo | URL, init?: RequestInit) => {
+      const solicitud = e instanceof Request ? e : new Request(e, init);
+      const inicio = Date.now();
+      try {
+        const r = await app.fetch(solicitud);
+        if (r.status >= 500 || Date.now() - inicio > 5_000) console.error('[API]', solicitud.method, new URL(solicitud.url).pathname, r.status, `${Date.now() - inicio} ms`);
+        return r;
+      } catch (error) {
+        console.error('[API]', solicitud.method, new URL(solicitud.url).pathname, `${Date.now() - inicio} ms`, error);
+        throw error;
+      }
+    }) as typeof fetch;
     mcp = await servirMcpHttp({
-      urlApi: 'http://api.local', fetch: fetchApp, puerto: 0, host: '127.0.0.1', registrar: () => undefined,
+      urlApi: 'http://api.local', fetch: fetchApp, puerto: 0, host: '127.0.0.1', registrar: (m, e) => console.error('[MCP]', m, e),
+      // La máquina de las campañas corre otros trabajos: la comprobación de la sesión en la API espera hasta 60 s.
+      validacionTimeoutMs: 60_000,
       rechazosPorMinutoIp: SIN_LIMITE, solicitudesPorMinutoIp: SIN_LIMITE, solicitudesPorMinutoLlave: SIN_LIMITE,
     });
     // La misma marca: los tres tenants tienen los mismos CAI, puntos y números.
