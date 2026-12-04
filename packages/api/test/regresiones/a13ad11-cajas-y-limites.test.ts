@@ -20,7 +20,16 @@ import { CofreSecretos } from '../../src/webhooks';
 import { cerrarPool, cliente, crearCaja, fechaEn, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG } from '../ayuda';
 
 const conBase = describe.skipIf(!URL_PG);
-afterAll(cerrarPool);
+// Los entornos demo que crea este archivo cuentan para el cupo global de los archivos que corren después (comparten
+// la base): al terminar se borran los que no estaban al empezar.
+let entornosPrevios: string[] = [];
+beforeAll(async () => {
+  if (URL_PG) entornosPrevios = (await (await poolPrueba()).query<{ tenant: string }>('SELECT tenant FROM api_demo_entornos')).rows.map((r) => r.tenant);
+});
+afterAll(async () => {
+  if (URL_PG) await (await poolPrueba()).query('DELETE FROM api_demo_entornos WHERE NOT (tenant = ANY($1))', [entornosPrevios]);
+  await cerrarPool();
+});
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cuerpos JSON de la API sin tipar en la prueba
 const json = async (r: Response) => (await r.json()) as any;

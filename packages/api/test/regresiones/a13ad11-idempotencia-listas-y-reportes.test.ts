@@ -20,7 +20,7 @@ import fc from 'fast-check';
 import { autorizacionDemo } from 'factura-hn/demo';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
 import { configDemo, leerConfigDemo } from '../../src/demo';
 import { TAMANO_PARTE, transmitir } from '../../src/reportes';
@@ -32,7 +32,16 @@ import * as ayuda from '../ayuda';
 import { cerrarPool, crearCaja, nombreTenant, poolPrueba, ROL, tenantListo, URL_PG, venta } from '../ayuda';
 import { baseTemporal, puertoLibre } from './apoyo-api';
 
-afterAll(cerrarPool);
+// Los entornos demo que crea este archivo cuentan para el cupo global de los archivos que corren después (comparten
+// la base): al terminar se borran los que no estaban al empezar.
+let entornosPrevios: string[] = [];
+beforeAll(async () => {
+  if (URL_PG) entornosPrevios = (await (await poolPrueba()).query<{ tenant: string }>('SELECT tenant FROM api_demo_entornos')).rows.map((r) => r.tenant);
+});
+afterAll(async () => {
+  if (URL_PG) await (await poolPrueba()).query('DELETE FROM api_demo_entornos WHERE NOT (tenant = ANY($1))', [entornosPrevios]);
+  await cerrarPool();
+});
 
 const cofre = (ayuda as { cofrePrueba?: CofreSecretos }).cofrePrueba ?? new CofreSecretos(null);
 const SIN_LIMITE = { limiteSolicitudes: { porSegundo: 1000, rafaga: 1000 } };
