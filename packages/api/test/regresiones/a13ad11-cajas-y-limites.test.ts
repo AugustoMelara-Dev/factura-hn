@@ -393,14 +393,16 @@ conBase('a13ad11: controles por caja, límites por tenant y cabeceras', () => {
   it('B196: la llave del conector MCP de la demo no administra llaves, webhooks ni la bitácora', async () => {
     const reloj = { t: Date.UTC(2950, 5, 10, 15) };
     const a = appDemo(reloj);
-    const entornos = [await crearEntorno(a, '198.51.100.201'), await crearEntorno(a, '198.51.100.202')];
+    // Cada entorno se usa desde la dirección que lo creó, como el visitante y su conector.
+    const ips = ['198.51.100.201', '198.51.100.202'];
+    const entornos = [await crearEntorno(a, ips[0]!), await crearEntorno(a, ips[1]!)];
     await fc.assert(
       fc.asyncProperty(
         fc.integer({ min: 0, max: 1 }),
         fc.constantFrom('listar-llaves', 'revocar-visitante', 'revocar-propia', 'bitacora', 'bitacora-api', 'webhooks'),
         async (i, op) => {
           const { llave, mcp } = entornos[i]!;
-          const conector = cliente(a, mcp);
+          const conector = cliente(a, mcp, { ip: ips[i]! });
           const r = op === 'listar-llaves' ? await conector('GET', '/v1/llaves')
             : op === 'revocar-visitante' ? await conector('DELETE', `/v1/llaves/${leerLlave(llave)!.prefijo}`)
               : op === 'revocar-propia' ? await conector('DELETE', `/v1/llaves/${leerLlave(mcp)!.prefijo}`)
@@ -409,7 +411,7 @@ conBase('a13ad11: controles por caja, límites por tenant y cabeceras', () => {
                     : await conector('GET', '/v1/webhooks');
           expect(r.status).toBe(403);
           // El visitante y el conector siguen funcionando.
-          expect((await cliente(a, llave)('GET', '/v1/sesion')).status).toBe(200);
+          expect((await cliente(a, llave, { ip: ips[i]! })('GET', '/v1/sesion')).status).toBe(200);
           expect((await conector('GET', '/v1/sesion')).status).toBe(200);
         },
       ),
