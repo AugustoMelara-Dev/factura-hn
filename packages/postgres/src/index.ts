@@ -134,7 +134,7 @@ GRANT SELECT, INSERT ON fhn_eventos TO ${r};
 DO $$ BEGIN EXECUTE format('GRANT USAGE ON SEQUENCE %s TO ${r}', pg_get_serial_sequence('fhn_eventos', 'id')); END $$;`;
 }
 
-export const VERSION_ESQUEMA_POSTGRES = 6;
+export const VERSION_ESQUEMA_POSTGRES = 7;
 
 /** Esquema idempotente; `migrar()` lo aplica con un candado consultivo para no chocar entre réplicas. */
 export const ESQUEMA_POSTGRES = `
@@ -182,9 +182,11 @@ ALTER TABLE fhn_documentos ADD CONSTRAINT fhn_documentos_estado_json CHECK ((
 -- v6: último documento válido de una serie (al anular) sin recorrer la serie entera.
 CREATE INDEX IF NOT EXISTS fhn_documentos_serie_emitidos ON fhn_documentos (tenant, identificador, fecha_emision)
   WHERE estado = 'EMITIDO';
--- Notas de un documento (suma de notas de crédito sobre un original).
-CREATE INDEX IF NOT EXISTS fhn_documentos_referencia ON fhn_documentos (tenant, (datos->'referencia'->>'numero'))
-  WHERE datos->'referencia' IS NOT NULL;
+-- v7: notas de un documento (anular, saldo de notas de crédito) por una columna propia. Con RLS, PostgreSQL no usa un
+-- índice sobre una expresión con operadores JSON (no son «leakproof»): buscarlas recorría todo el tenant.
+ALTER TABLE fhn_documentos ADD COLUMN IF NOT EXISTS referencia text GENERATED ALWAYS AS (datos->'referencia'->>'numero') STORED;
+CREATE INDEX IF NOT EXISTS fhn_documentos_referencia_numero ON fhn_documentos (tenant, referencia) WHERE referencia IS NOT NULL;
+DROP INDEX IF EXISTS fhn_documentos_referencia;
 -- Bitácora de auditoría: solo inserción.
 CREATE TABLE IF NOT EXISTS fhn_eventos (
   id bigserial PRIMARY KEY,
@@ -316,7 +318,7 @@ function condicionesDocumentos(tenant: string, filtro: FiltroDocumentos) {
   if (filtro.hasta) agregar('fecha_emision <= ?', filtro.hasta);
   if (filtro.identificador) agregar('identificador = ?', filtro.identificador);
   if (filtro.tipoDocumento) agregar("datos->>'tipoDocumento' = ?", filtro.tipoDocumento);
-  if (filtro.referencia) agregar("datos->'referencia'->>'numero' = ?", filtro.referencia);
+  if (filtro.referencia) agregar('referencia = ?', filtro.referencia);
   return { donde, parametros, agregar };
 }
 
