@@ -143,9 +143,22 @@ describe('MCP remoto (be3aa51)', () => {
   it('B214: initialize simultáneos no superan maxSesiones', async () => {
     await fc.assert(
       fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 1, max: 4 }), async (max, sobra) => {
-        const s = await servidor((llave) => sesionDe(llave.slice(-12)), { maxSesiones: max, sesionesPorIp: 100, sesionesPorTenant: 100, validacionesPorIp: 100 });
+        // Las validaciones responden juntas (o a los 300 ms): así los initialize llegan a la vez al chequeo de cupo.
+        const total = max + sobra;
+        const pendientes: Array<() => void> = [];
+        const soltar = () => pendientes.splice(0).forEach((f) => f());
+        const tope = setTimeout(soltar, 300);
+        const s = await servidor(async (llave) => {
+          await new Promise<void>((listo) => {
+            pendientes.push(listo);
+            if (pendientes.length >= total) soltar();
+          });
+          return sesionDe(llave.slice(-12));
+        }, { maxSesiones: max, sesionesPorIp: 100, sesionesPorTenant: 100, validacionesPorIp: 100 });
         try {
-          const rs = await Promise.all(Array.from({ length: max + sobra }, () => iniciar(s.url, llaveNueva())));
+          const rs = await Promise.all(Array.from({ length: total }, () => iniciar(s.url, llaveNueva())));
+          clearTimeout(tope);
+          soltar();
           await Promise.all(rs.map((r) => r.text()));
           expect(rs.filter((r) => r.status === 200).length).toBeLessThanOrEqual(max);
         } finally {
