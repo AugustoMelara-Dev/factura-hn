@@ -134,12 +134,13 @@ const COMANDOS: Comando[] = [
   },
 ];
 
-/** Lo que imprime `llave crear … --mcp`: el token, la URL de ejemplo y que esa URL es secreta. */
+/** Lo que imprime `llave crear … --mcp`: el token, cómo conectarlo por HTTP y que es secreto. */
 export function textoTokenMcp(caja: string, token: string): string {
   return [
     `Token MCP de la caja ${caja} (solo se muestra ahora): ${token}`,
-    `URL del MCP por HTTP: https://<tu-servidor>/mcp/${token}`,
-    'Trata esa URL como una contraseña: quien la tenga emite en esta caja (no puede anular ni administrar).',
+    `MCP por HTTP: https://<tu-servidor>/mcp con la cabecera «Authorization: Bearer ${token}».`,
+    `Cliente que solo acepta una URL (ChatGPT): https://<tu-servidor>/mcp/${token}, con FHN_MCP_URL_LEGADA=1 en el servidor del MCP.`,
+    'Trata el token y esa URL como una contraseña: quien los tenga emite en esta caja (no puede anular ni administrar).',
   ].join('\n');
 }
 

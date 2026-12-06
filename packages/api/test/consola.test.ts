@@ -90,12 +90,13 @@ describe('consola: ayuda y uso', () => {
     }
   });
 
-  it('llave crear --mcp: la ayuda lo dice y el texto lleva el token, la URL y el aviso', async () => {
+  it('llave crear --mcp: la ayuda lo dice y el texto lleva el token, el Bearer, la URL legada y el aviso', async () => {
     expect((await correr(['ayuda', 'llave', 'crear'])).log).toContain('[--mcp]');
     const t = generarTokenMcp('produccion');
     const texto = textoTokenMcp('000-001', t.token);
-    expect(texto).toContain(`https://<tu-servidor>/mcp/${t.token}`);
-    expect(texto).toMatch(/Trata esa URL como una contraseña/);
+    expect(texto).toContain(`Authorization: Bearer ${t.token}`);
+    expect(texto).toContain(`https://<tu-servidor>/mcp/${t.token}, con FHN_MCP_URL_LEGADA=1`);
+    expect(texto).toMatch(/Trata el token y esa URL como una contraseña/);
     expect(texto).toMatch(/no puede anular/);
     // La llave que se guarda es la que el servidor MCP deriva del token impreso.
     const derivada = llaveDeTokenMcp(t.token)!;

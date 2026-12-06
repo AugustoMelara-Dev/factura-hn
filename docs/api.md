@@ -215,7 +215,7 @@ aparece la forma de Docker Compose; los mensajes del servidor usan la de su desp
 docker compose exec api factura-hn-api ayuda                     # lista los comandos; también --help
 docker compose exec api factura-hn-api migrar
 docker compose exec api factura-hn-api llave crear local --rol caja --nombre "Caja 2" --caja 000-002
-docker compose exec api factura-hn-api llave crear local --rol caja --caja 000-001 --mcp   # token y URL del MCP por HTTP (ChatGPT)
+docker compose exec api factura-hn-api llave crear local --rol caja --caja 000-001 --mcp   # token del MCP por HTTP (Bearer o URL)
 docker compose exec api factura-hn-api demo llave                # otra llave de caja del demo (--rol admin, --solo-llave)
 docker compose exec -T api factura-hn-api openapi > openapi.json # la especificación, en tu equipo
 ```
@@ -240,10 +240,11 @@ reservados (los usa el servidor en modo local), y `demo llave` solo crea llaves 
 (el del emisor y el CAI ficticios). `tenant crear --modo prueba|produccion` (por defecto `produccion`) fija el
 modo del tenant, que no cambia después (ver «Tenants de prueba y de producción»). `llave crear` y `demo llave`
 crean la llave con la marca del modo de su tenant. `llave crear … --mcp` (solo con `--rol caja --caja <establecimiento-punto>`)
-guarda la misma llave, pero imprime un token `fhnmcp_…` y la URL `https://<tu-servidor>/mcp/<token>` para conectar
-el MCP por HTTP (`@factura-hn/mcp http`) desde un cliente que solo acepta una URL, como ChatGPT. Trata esa URL
-como una contraseña: quien la tenga emite en esa caja (no anula ni administra). Se revoca con
-`DELETE /v1/llaves/{prefijo}`.
+guarda la misma llave, pero imprime un token `fhnmcp_…` para conectar el MCP por HTTP (`@factura-hn/mcp http`):
+en `/mcp` con la cabecera `Authorization: Bearer <token>`, o, en un cliente que solo acepta una URL, como
+ChatGPT, en `https://<tu-servidor>/mcp/<token>`. Esa ruta está apagada por defecto: el servidor del MCP la
+acepta con `FHN_MCP_URL_LEGADA=1`. Trata el token y esa URL como una contraseña: quien los tenga emite en esa caja
+(no anula ni administra). Se revoca con `DELETE /v1/llaves/{prefijo}`.
 
 ### Modo local y modo alojado
 

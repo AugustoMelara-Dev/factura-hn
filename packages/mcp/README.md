@@ -289,9 +289,8 @@ descartan sus eventos retenidos. Si una IP compartida alcanza su cupo y no puede
 tenant, la nueva solicitud recibe 429. Un resultado de más de 65 536 caracteres se recorta con un aviso.
 Las consultas de autenticación se acotan con `FHN_MCP_MAX_VALIDACIONES` (32 simultáneas),
 `FHN_MCP_VALIDACIONES_POR_IP` (4 simultáneas por IP) y `FHN_MCP_VALIDACION_TIMEOUT_MS` (5000 ms).
-Las demás variables (`FHN_MCP_*`), el despliegue y
-las notas de seguridad están en [docs/demo.md](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/demo.md#mcp-remoto);
-cómo agregar el conector, en la [guía del sitio](https://augustomelara-dev.github.io/factura-hn/ia/mcp-remoto/).
+Las demás variables (`FHN_MCP_*`) y cómo agregar el conector en Claude Code o ChatGPT están en la
+[guía del sitio](https://augustomelara-dev.github.io/factura-hn/ia/mcp/#por-http).
 
 Por HTTP, `FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION=1` solo se aplica a facturas y notas de crédito.
 Anular o registrar un CAI real sigue exigiendo elicitación: sin ella, se niegan sobre datos reales.
