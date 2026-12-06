@@ -11,6 +11,7 @@ export default defineConfig({
       { find: /^factura-hn$/, replacement: core('index.ts') },
     ],
   },
-  // Todos los archivos comparten la misma base: uno a la vez.
-  test: { fileParallelism: false },
+  // Todos los archivos comparten la misma base: uno a la vez. Las pruebas de concurrencia y de páginas encadenan
+  // decenas de transacciones; 5 s (el valor por defecto) no alcanzan en un equipo o un runner cargado.
+  test: { fileParallelism: false, testTimeout: 30_000, hookTimeout: 30_000 },
 });

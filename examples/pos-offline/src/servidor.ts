@@ -10,20 +10,20 @@
  */
 import { createServer } from 'node:http';
 import { prepararCaja } from './arranque';
+import { prepararEnvio } from './pos';
 
 const env = process.env;
+const enviar = env.POS_SINCRONIZAR_URL ? prepararEnvio(env.POS_SINCRONIZAR_URL, env.POS_SINCRONIZAR_HTTP_PRUEBA === '1') : null;
 const { pos, puerto, demoRegistrado } = await prepararCaja(env);
 if (demoRegistrado) console.log('DEMO: CAI ficticio registrado. Los documentos no tienen validez fiscal.');
 else if (env.POS_DEMO === '1') console.log('DEMO: la caja ya tiene el CAI ficticio; la numeración sigue donde quedó.');
 
 createServer((req, res) => void pos.manejador(req, res)).listen(puerto, '127.0.0.1', () => console.log(`Caja en http://127.0.0.1:${puerto}`));
 
-if (env.POS_SINCRONIZAR_URL) {
-  const destino = env.POS_SINCRONIZAR_URL;
+if (enviar) {
   setInterval(() => {
-    void pos.sincronizar(async (aviso) => {
-      const r = await fetch(destino, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(aviso), signal: AbortSignal.timeout(10_000) });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    }).then((n) => n && console.log(`Sincronizados: ${n}`));
+    void pos.sincronizar(enviar)
+      .then((n) => { if (n) console.log(`Sincronizados: ${n}`); })
+      .catch(() => console.error('No se pudo consultar la cola de sincronización.'));
   }, 30_000).unref();
 }

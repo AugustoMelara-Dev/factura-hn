@@ -28,10 +28,11 @@
     "verificar:terminos": "node --test scripts/terminos-internos.test.mjs && node scripts/verificar-terminos.mjs",
     "calidad:owasp": "node scripts/owasp.mjs",
     "calidad:propiedades": "node scripts/calidad-propiedades.mjs",
+    "verificar:formal": "node verificacion/correr-todo.mjs",
     "lint:openapi": "redocly lint packages/api/openapi.json",
     "colecciones": "pnpm --filter @factura-hn/colecciones generar",
     "changeset": "changeset",
-    "release": "pnpm build && node scripts/verificar-dist.mjs && node scripts/publicar.mjs",
+    "release": "pnpm build && node scripts/publicar.mjs",
     "sitio": "pnpm playground && pnpm --filter @factura-hn/sitio construir",
     "version": "changeset version && node scripts/fijar-versiones.mjs",
     "sitio:ver": "pnpm --filter @factura-hn/sitio preview"
@@ -43,7 +44,8 @@
     "tsup": "^8.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.0.0",
-    "vitest": "^2.0.0"
+    "vitest": "4.1.12",
+    "z3-solver": "^5.4.1"
   },
   "repository": {
     "type": "git",

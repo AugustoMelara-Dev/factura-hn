@@ -19,8 +19,8 @@ import http from 'node:http';
 import net from 'node:net';
 import { afterAll, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
-import { CofreSecretos, crearLookupSeguro, despacharWebhooks, problemaDeURL, type Resolver } from '../../src/webhooks';
-import { cerrarPool, cliente, poolPrueba, ROL, tenantListo, venta } from '../ayuda';
+import { crearLookupSeguro, despacharWebhooks, problemaDeURL, type Resolver } from '../../src/webhooks';
+import { cerrarPool, cliente, cofrePrueba, poolPrueba, ROL, tenantListo, venta } from '../ayuda';
 import { comoDueno, conBase, emitir, json } from './comun';
 
 afterAll(cerrarPool);
@@ -50,7 +50,7 @@ async function contador() {
 }
 
 const despachar = async (tenant: string, permitirRedInterna: boolean, resolver?: Resolver) =>
-  despacharWebhooks({ pool: await poolPrueba(), rol: ROL, cofre: new CofreSecretos(null), permitirRedInterna, soloTenants: [tenant], tiempoMaximo: 3000, resolver });
+  despacharWebhooks({ pool: await poolPrueba(), rol: ROL, cofre: cofrePrueba, permitirRedInterna, soloTenants: [tenant], tiempoMaximo: 3000, resolver });
 
 /** Un resolvedor de prueba que contesta siempre las mismas direcciones, sin DNS. */
 const resolverFijo = (...direcciones: string[]): Resolver => (_host, _o, cb) =>
@@ -86,7 +86,7 @@ it('modo alojado: cada forma de escribir un destino interno se rechaza al valida
 conBase('API7 · SSRF en webhooks', () => {
   it('modo alojado: la API responde 422 WEBHOOK_URL a esos destinos y no guarda nada', async () => {
     const t = await tenantListo();
-    const alojado = cliente(crearApp({ pool: t.pool, modo: 'alojado', rol: ROL, registrar: () => undefined }), t.llaveAdmin);
+    const alojado = cliente(crearApp({ pool: t.pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined }), t.llaveAdmin);
     for (const url of INTERNAS) {
       const r = await alojado('POST', '/v1/webhooks', { url, eventos: ['documento.emitido'] });
       // Las URL que ni siquiera son URL las rechaza la forma (400); las demás, la regla del destino (422).
@@ -118,7 +118,7 @@ conBase('API7 · SSRF en webhooks', () => {
       // El nombre parece público; el resolvedor de la prueba lo lleva al receptor local (como un DNS hostil).
       const url = `https://hooks.ejemplo.example:${receptor.puerto}/x-${randomUUID()}`;
       expect(problemaDeURL(url, false)).toBeNull(); // el nombre no dice nada; lo dice la resolución
-      const alojado = cliente(crearApp({ pool: t.pool, modo: 'alojado', rol: ROL, registrar: () => undefined }), t.llaveAdmin);
+      const alojado = cliente(crearApp({ pool: t.pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined }), t.llaveAdmin);
       expect((await alojado('POST', '/v1/webhooks', { url, eventos: ['documento.emitido'] })).status).toBe(201);
       await emitir(t.admin, venta());
       for (const dirs of [['127.0.0.1'], ['::1'], ['93.184.215.14', '127.0.0.1']]) {
@@ -163,7 +163,7 @@ conBase('API7 · SSRF en la demostración pública (FHN_MODO=demo)', () => {
   it('no hay webhooks: ni a la red interna del proveedor ni a una URL pública; el despachador no corre', async () => {
     const { configDemo } = await import('../../src/demo');
     const pool = await poolPrueba();
-    const app = crearApp({ pool, modo: 'demo', rol: ROL, demo: configDemo(), registrar: () => undefined });
+    const app = crearApp({ pool, modo: 'demo', rol: ROL, demo: configDemo(), cofre: cofrePrueba, registrar: () => undefined });
     const e = (await (await app.request('/v1/demo/entornos', { method: 'POST' }, { incoming: { socket: { remoteAddress: '203.0.113.77' } } })).json()) as { llave: string };
     const c = cliente(app, e.llave);
     for (const url of ['http://postgres.internal:5432/', 'https://169.254.169.254/latest/meta-data/', 'https://hooks.ejemplo.example/x']) {

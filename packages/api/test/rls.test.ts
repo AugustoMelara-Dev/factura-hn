@@ -115,8 +115,9 @@ conBase('RLS: un tenant no ve ni toca los datos de otro', () => {
 
   it('la función de autenticación devuelve solo la llave pedida, nada de las revocadas, y sin tenant no se ve ninguna llave', async () => {
     const a = await tenantListo();
-    const caja = await (await a.admin('POST', '/v1/llaves', { nombre: 'c', rol: 'caja', establecimiento: '000', puntoEmision: '001' })).json();
-    await a.admin('DELETE', `/v1/llaves/${caja.prefijo}`);
+    const creada = await a.admin('POST', '/v1/llaves', { nombre: 'c', rol: 'caja', establecimiento: '000', puntoEmision: '001' });
+    expect(creada.status).toBe(201);
+    const { llave: { prefijo: prefijoCaja } }: { llave: { prefijo: string } } = await creada.json();
     const pool = await poolPrueba();
     const c = await pool.connect();
     try {
@@ -125,7 +126,9 @@ conBase('RLS: un tenant no ve ni toca los datos de otro', () => {
       const prefijo = a.llaveAdmin.split('_')[2];
       const r = await c.query('SELECT tenant FROM fhn_api_autenticar($1)', [prefijo]);
       expect(r.rows).toEqual([{ tenant: a.tenant }]);
-      expect((await c.query('SELECT * FROM fhn_api_autenticar($1)', [caja.prefijo])).rowCount).toBe(0);
+      expect((await c.query('SELECT tenant FROM fhn_api_autenticar($1)', [prefijoCaja])).rows).toEqual([{ tenant: a.tenant }]);
+      expect((await a.admin('DELETE', `/v1/llaves/${prefijoCaja}`)).status).toBe(200);
+      expect((await c.query('SELECT * FROM fhn_api_autenticar($1)', [prefijoCaja])).rowCount).toBe(0);
       expect((await c.query("SELECT * FROM fhn_api_autenticar('%')")).rowCount).toBe(0);
       await expect(c.query('SELECT * FROM api_llaves')).resolves.toMatchObject({ rowCount: 0 });
       await c.query('SAVEPOINT s');

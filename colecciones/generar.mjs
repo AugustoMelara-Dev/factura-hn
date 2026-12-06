@@ -125,7 +125,7 @@ function operaciones() {
 const PRIMERA = {
   carpeta: 'primera-factura',
   nombre: 'Primera factura',
-  docs: 'Los tres pasos de la primera factura, en el tenant `demo` (CAI ficticio, sin validez fiscal): qué puede hacer la llave, emitir y descargar el PDF. Cada envío de «Emitir» lleva una Idempotency-Key nueva y emite otra factura de prueba.',
+  docs: 'Los tres pasos de la primera factura en un tenant de prueba (CAI ficticio, sin validez fiscal): qué puede hacer la llave, emitir y descargar el PDF. «Emitir» consulta la sesión con la misma llave antes de cada POST, incluso si ejecutas ese paso por separado.',
   pasos: [
     {
       id: 'sesion',
@@ -168,12 +168,55 @@ const PRIMERA = {
       nombre: 'Emitir la factura',
       metodo: 'post',
       url: '{{baseUrl}}/v1/documentos',
+      urlPostman: '{{urlEmisionVerificada}}',
+      sinAuth: true, // El script solo añade la llave después de que la API confirma el modo.
+      sinRedirecciones: true,
       cabeceras: [{ nombre: 'Idempotency-Key', valor: '{{idempotencyKey}}' }],
       cuerpo: facturaEjemplo,
-      docs: 'Emite la factura de `packages/api/ejemplos/factura.json`. La Idempotency-Key la pone el script previo de la colección (una nueva por envío). En tu sistema, la clave es el id de la venta: un reintento con la misma clave devuelve la misma factura.',
+      docs: 'Emite la factura de `packages/api/ejemplos/factura.json` solo si `GET /v1/sesion` confirma `modoTenant: prueba` y `puedeEmitir: true` con la misma llave `fhn_test_`. La Idempotency-Key la pone el script previo de la colección (una nueva por envío). En tu sistema, la clave es el id de la venta: un reintento con la misma clave devuelve la misma factura.',
+      antes: {
+        bruno: [
+          'bru.deleteVar("numero");',
+          'bru.deleteVar("enlacePdf");',
+          'const llave = bru.interpolate("{{llave}}");',
+          'const base = bru.interpolate("{{baseUrl}}").replace(/\\/+$/, "");',
+          'const mensaje = "Emisión cancelada: la sesión debe confirmar un tenant de prueba habilitado para emitir.";',
+          'try {',
+          '  if (!/^fhn_test_[A-Za-z0-9_-]+$/.test(llave)) throw new Error(mensaje);',
+          '  const autorizacion = { Authorization: "Bearer " + llave };',
+          '  const r = await bru.sendRequest({ method: "GET", url: base + "/v1/sesion", headers: autorizacion, timeout: 5000, maxRedirects: 0 });',
+          '  if (r.status !== 200 || r.data?.sesion?.modoTenant !== "prueba" || r.data.sesion.puedeEmitir !== true) throw new Error(mensaje);',
+          '  req.setUrl(base + "/v1/documentos");',
+          '  req.setHeader("Authorization", autorizacion.Authorization);',
+          '} catch {',
+          '  throw new Error(mensaje);',
+          '}',
+        ],
+        postman: [
+          'pm.collectionVariables.unset("numero");',
+          'pm.collectionVariables.unset("enlacePdf");',
+          'pm.variables.set("urlEmisionVerificada", "http://[invalido]");',
+          'const base = pm.variables.replaceIn("{{baseUrl}}").replace(/\\/+$/, "");',
+          'const llave = pm.variables.replaceIn("{{llave}}");',
+          'const mensaje = "Emisión cancelada: la sesión debe confirmar un tenant de prueba habilitado para emitir.";',
+          'try {',
+          '  if (!/^fhn_test_[A-Za-z0-9_-]+$/.test(llave)) throw new Error(mensaje);',
+          '  const autorizacion = "Bearer " + llave;',
+          '  const r = await pm.sendRequest({ method: "GET", url: base + "/v1/sesion", header: { Authorization: autorizacion } });',
+          '  const sesion = r.code === 200 ? r.json().sesion : null;',
+          '  if (sesion?.modoTenant !== "prueba" || sesion.puedeEmitir !== true) throw new Error(mensaje);',
+          '  pm.variables.set("urlEmisionVerificada", base + "/v1/documentos");',
+          '  pm.request.headers.upsert({ key: "Authorization", value: autorizacion });',
+          '} catch {',
+          '  console.error(mensaje);',
+          '  if (typeof pm.execution?.skipRequest === "function") pm.execution.skipRequest();',
+          '  throw new Error(mensaje);',
+          '}',
+        ],
+      },
       despues: {
         bruno: [
-          'if (res.status === 201) {',
+          'if (res.status === 201 && res.body.documento.modo === "prueba") {',
           '  bru.setVar("numero", res.body.documento.numero);',
           '  bru.setVar("enlacePdf", res.body.enlaces.pdf);',
           '}',
@@ -181,8 +224,10 @@ const PRIMERA = {
         postman: [
           'if (pm.response.code === 201) {',
           '  const r = pm.response.json();',
-          '  pm.collectionVariables.set("numero", r.documento.numero);',
-          '  pm.collectionVariables.set("enlacePdf", r.enlaces.pdf);',
+          '  if (r.documento.modo === "prueba") {',
+          '    pm.collectionVariables.set("numero", r.documento.numero);',
+          '    pm.collectionVariables.set("enlacePdf", r.enlaces.pdf);',
+          '  }',
           '}',
         ],
       },
@@ -274,7 +319,7 @@ function bloque(nombre, contenido) {
   return `${nombre} {\n${sangrar(contenido)}\n}\n`;
 }
 
-function bruSolicitud({ nombre, seq, metodo, url, auth, deRuta = [], deConsulta = [], cabeceras = [], cuerpo, despues, pruebas, docs }) {
+function bruSolicitud({ nombre, seq, metodo, url, auth, deRuta = [], deConsulta = [], cabeceras = [], cuerpo, sinRedirecciones, antes, despues, pruebas, docs }) {
   const partes = [];
   partes.push(bloque('meta', `name: ${nombre}\ntype: http\nseq: ${seq}`));
   const urlConsulta = deConsulta.filter((q) => q.activo).map((q) => `${q.nombre}=${q.valor}`).join('&');
@@ -283,11 +328,13 @@ function bruSolicitud({ nombre, seq, metodo, url, auth, deRuta = [], deConsulta 
   lineas.push(`auth: ${auth}`);
   partes.push(bloque(metodo, lineas.join('\n')));
   if (deConsulta.length) {
-    partes.push(bloque('params:query', deConsulta.map((q) => `${q.activo ? '' : '~'}${q.nombre}: ${q.valor}`).join('\n')));
+    partes.push(bloque('params:query', deConsulta.map((q) => `${q.activo ? '' : '~'}${q.nombre}: ${q.valor}`.trimEnd()).join('\n')));
   }
   if (deRuta.length) partes.push(bloque('params:path', deRuta.map((p) => `${p.nombre}: ${p.valor}`).join('\n')));
   if (cabeceras.length) partes.push(bloque('headers', cabeceras.map((c) => `${c.nombre}: ${c.valor}`).join('\n')));
   if (cuerpo !== undefined) partes.push(bloque('body:json', JSON.stringify(cuerpo, null, 2)));
+  if (sinRedirecciones) partes.push(bloque('settings', 'followRedirects: false'));
+  if (antes) partes.push(bloque('script:pre-request', antes.join('\n')));
   if (despues) partes.push(bloque('script:post-response', despues.join('\n')));
   if (pruebas) partes.push(bloque('tests', pruebas.join('\n')));
   if (docs) partes.push(bloque('docs', docs));
@@ -321,7 +368,7 @@ function generarBruno(grupos) {
   PRIMERA.pasos.forEach((p, i) => {
     archivos.set(
       join(PRIMERA.carpeta, `${p.id}.bru`),
-      bruSolicitud({ ...p, seq: i + 1, auth: 'inherit', despues: p.despues?.bruno, pruebas: p.pruebas?.bruno }),
+      bruSolicitud({ ...p, seq: i + 1, auth: p.sinAuth ? 'none' : 'inherit', antes: p.antes?.bruno, despues: p.despues?.bruno, pruebas: p.pruebas?.bruno }),
     );
   });
 
@@ -344,7 +391,7 @@ function generarBruno(grupos) {
 
 const evento = (listen, lineas) => ({ listen, script: { type: 'text/javascript', exec: lineas } });
 
-function pmSolicitud({ nombre, metodo, url, ruta, deRuta = [], deConsulta = [], cabeceras = [], cuerpo, sinAuth, docs, despues, pruebas }) {
+function pmSolicitud({ nombre, metodo, url, ruta, deRuta = [], deConsulta = [], cabeceras = [], cuerpo, sinAuth, sinRedirecciones, docs, antes, despues, pruebas }) {
   let urlPm;
   if (ruta) {
     const consulta = deConsulta.filter((q) => q.activo).map((q) => `${q.nombre}=${q.valor}`).join('&');
@@ -381,7 +428,9 @@ function pmSolicitud({ nombre, metodo, url, ruta, deRuta = [], deConsulta = [], 
   }
   if (docs) request.description = docs;
   const item = { name: nombre, request };
+  if (sinRedirecciones) item.protocolProfileBehavior = { followRedirects: false };
   const eventos = [];
+  if (antes) eventos.push(evento('prerequest', antes));
   if (despues || pruebas) eventos.push(evento('test', [...(despues ?? []), ...(despues && pruebas ? [''] : []), ...(pruebas ?? [])]));
   if (eventos.length) item.event = eventos;
   return item;
@@ -393,14 +442,16 @@ function generarPostman(grupos) {
     {
       name: PRIMERA.nombre,
       description: PRIMERA.docs,
-      item: PRIMERA.pasos.map((p) => pmSolicitud({ ...p, despues: p.despues?.postman, pruebas: p.pruebas?.postman })),
+      item: PRIMERA.pasos.map((p) => pmSolicitud({
+        ...p, url: p.urlPostman ?? p.url, antes: p.antes?.postman, despues: p.despues?.postman, pruebas: p.pruebas?.postman,
+      })),
     },
   ];
   for (const [etiqueta, ops] of grupos) items.push({ name: etiqueta, item: ops.map((op) => pmSolicitud(op)) });
   const coleccion = {
     info: {
       name: NOMBRE,
-      description: DOCS_COLECCION,
+      description: 'Antes de pegar o usar la llave de prueba, desactiva **Automatically follow redirects** en **Settings → General** de Postman y mantenlo desactivado mientras uses la colección. El GET de comprobación no hereda el ajuste de «Emitir la factura». Si prefieres no cambiar el ajuste global, usa ese paso en Bruno: su GET usa `maxRedirects: 0`.\n\n' + DOCS_COLECCION,
       schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
     },
     auth: { type: 'bearer', bearer: [{ key: 'token', value: '{{llave}}', type: 'string' }] },

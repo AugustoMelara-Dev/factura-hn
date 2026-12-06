@@ -14,10 +14,10 @@ import {
 } from './calculo';
 import { centavosATexto, deCentavos, dividirRedondeando, escaladoATexto, ErrorMonto, formatearMonto, parsearDecimal, redondearDecimal, type Monto } from './dinero';
 import { esAdvertencia, esFechaValida, fechaHonduras, horaHonduras, validarAutorizacion } from './autorizacion';
-import { esDNIValido, esRTNValido, limpiarIdentificador, normalizarCAI } from './identificacion';
-import { esNumeroValido, formatearNumero, formatearRango, numeroDesdeAutorizacion, parsearNumero, TIPOS_DOCUMENTO } from './numeracion';
+import { esDNIValido, esRTNValido, limpiarIdentificador, normalizarCAI, rtnDelCliente } from './identificacion';
+import { esNumeroValido, formatearNumero, formatearRango, numeroDesdeAutorizacion, parsearNumero, TIPOS_DOCUMENTO, type PartesNumero } from './numeracion';
 import { conSolucion } from './errores';
-import { esAutorizacionDePrueba } from './modo';
+import { esAutorizacionDePrueba, esCAIDemo } from './modo';
 import type {
   AutorizacionCAI,
   DocumentoEntrada,
@@ -123,10 +123,20 @@ export const TIPOS_NO_EMITIBLES_POR_SISTEMA: Readonly<Record<string, string>> = 
 /** Comprobantes Fiscales (Reglamento Art. 6). Una Nota de Crédito solo se vincula a uno de ellos (Art. 4 num. 32). */
 export const COMPROBANTES_FISCALES: readonly string[] = ['01', '10', '09', '04', '11', '12'];
 
+export function problemaDeTipoReferencia(tipo: string, numero: string, partes: PartesNumero): Problema | null {
+  // Art. 28 num. 3 b: la Nota de Débito admite «el Comprobante Fiscal o el documento».
+  if (tipo !== '06' || COMPROBANTES_FISCALES.includes(partes.tipoDocumento)) return null;
+  return {
+    codigo: 'REFERENCIA_TIPO',
+    mensaje: `Una Nota de Crédito se aplica a un Comprobante Fiscal (Art. 6); el documento ${numero} es ${TIPOS_DOCUMENTO[partes.tipoDocumento]}.`,
+    campo: 'referencia.numero',
+  };
+}
+
 /** Problema de tipo de documento, o null si el sistema puede emitirlo en esta versión. */
 export function problemaDeTipo(tipo: string): Problema | null {
-  const motivo = TIPOS_NO_EMITIBLES_POR_SISTEMA[tipo];
-  if (motivo) {
+  if (Object.prototype.hasOwnProperty.call(TIPOS_NO_EMITIBLES_POR_SISTEMA, tipo)) {
+    const motivo = TIPOS_NO_EMITIBLES_POR_SISTEMA[tipo];
     return { codigo: 'TIPO_NO_EMITIBLE', mensaje: `Un sistema computarizado no puede emitir el tipo ${tipo}: ${motivo}.`, campo: 'tipoDocumento' };
   }
   if (!SOPORTADOS.includes(tipo as TipoDocumentoSoportado)) {
@@ -367,6 +377,18 @@ export function validarEmisor(e: Emisor | undefined): Problema[] {
   return problemas.map(conSolucion);
 }
 
+export function datosDelEmisor(e: Emisor): Emisor {
+  return {
+    rtn: e.rtn,
+    razonSocial: e.razonSocial,
+    nombreComercial: e.nombreComercial,
+    direccionCasaMatriz: e.direccionCasaMatriz,
+    direccionEstablecimiento: e.direccionEstablecimiento,
+    telefono: e.telefono,
+    correo: e.correo,
+  };
+}
+
 /**
  * Valida la entrada contra la autorización, sin asignar número.
  * Llama a esto antes de reservar un correlativo.
@@ -438,10 +460,13 @@ export function validarEntrada(
 
   // Cliente
   const c = entrada.cliente ?? {};
+  const rtn = rtnDelCliente(c);
+  const identificacionRTN = c.identificacion?.tipo === 'RTN' ? c.identificacion.numero : undefined;
+  const tieneRTN = Boolean(c.rtn || identificacionRTN);
   if (c.rtn !== undefined && c.rtn !== '' && !esRTNValido(c.rtn)) {
     problemas.push({ codigo: 'CLIENTE_RTN', mensaje: 'RTN del cliente inválido (14 dígitos).', campo: 'cliente.rtn' });
   }
-  if (c.rtn && !c.nombre?.trim()) {
+  if ((c.rtn || rtn) && !c.nombre?.trim()) {
     problemas.push({ codigo: 'CLIENTE_NOMBRE', mensaje: 'Si el cliente tiene RTN, se requiere su nombre o razón social.', campo: 'cliente.nombre' });
   }
   if (c.identificacion) {
@@ -451,6 +476,14 @@ export function validarEntrada(
       problemas.push({ codigo: 'CLIENTE_DNI', mensaje: 'DNI del cliente inválido (13 dígitos).', campo: 'cliente.identificacion' });
     else if (c.identificacion.tipo === 'RTN' && !esRTNValido(c.identificacion.numero))
       problemas.push({ codigo: 'CLIENTE_RTN', mensaje: 'RTN del cliente inválido (14 dígitos).', campo: 'cliente.identificacion' });
+  }
+  if (c.rtn && esRTNValido(c.rtn) && identificacionRTN && esRTNValido(identificacionRTN) && rtn !== limpiarIdentificador(identificacionRTN)) {
+    problemas.push({
+      codigo: 'CLIENTE_RTN',
+      mensaje: 'El RTN del cliente y el RTN de su identificación deben coincidir.',
+      campo: 'cliente.identificacion',
+      solucion: 'Verifica el RTN del cliente y corrige los dos campos para que coincidan, o envía solo el RTN correcto.',
+    });
   }
 
   // Exoneración
@@ -466,7 +499,7 @@ export function validarEntrada(
       if (!lleno(x.constanciaRegistroExonerado))
         problemas.push({ codigo: 'EXONERACION_CONSTANCIA', mensaje: `Falta el número de Constancia de Registro de Exonerados${falta}`, campo: 'exoneracion.constanciaRegistroExonerado' });
     }
-    if (!c.rtn)
+    if (!tieneRTN)
       problemas.push({ codigo: 'AVISO_EXONERADO_RTN', mensaje: 'Un adquirente exonerado normalmente se identifica con RTN.', campo: 'cliente.rtn' });
   }
 
@@ -485,6 +518,9 @@ export function validarEntrada(
     if (!r) problemas.push({ codigo: 'REFERENCIA', mensaje: 'Las notas de crédito y débito deben referenciar el documento original (CAI, número y fecha).', campo: 'referencia' });
     else {
       if (!r.cai?.trim()) problemas.push({ codigo: 'REFERENCIA_CAI', mensaje: 'Falta el CAI del documento referenciado.', campo: 'referencia.cai' });
+      else if (!esAutorizacionDePrueba(autorizacion) && esCAIDemo(r.cai)) {
+        problemas.push({ codigo: 'REFERENCIA_MODO_MEZCLADO', mensaje: 'El CAI de la referencia es de prueba (sin valor fiscal): una nota real no lo puede usar.', campo: 'referencia.cai' });
+      }
       if (!r.numero || !esNumeroValido(r.numero)) problemas.push({ codigo: 'REFERENCIA_NUMERO', mensaje: 'Número del documento referenciado inválido.', campo: 'referencia.numero' });
       if (!r.fecha || !esFechaValida(r.fecha)) problemas.push({ codigo: 'REFERENCIA_FECHA', mensaje: 'Fecha del documento referenciado inválida.', campo: 'referencia.fecha' });
       else if (esFechaValida(fecha) && r.fecha > fecha) {
@@ -492,17 +528,9 @@ export function validarEntrada(
         // ajustes «efectuados con posterioridad a la emisión del correspondiente Comprobante Fiscal» (Art. 4 num. 32).
         problemas.push({ codigo: 'REFERENCIA_FECHA_POSTERIOR', mensaje: `El documento referenciado (${r.fecha}) no puede tener fecha posterior a la nota (${fecha}).`, campo: 'referencia.fecha' });
       }
-      if (r.numero && esNumeroValido(r.numero) && tipo === '06') {
-        const tipoRef = parsearNumero(r.numero).tipoDocumento;
-        // Art. 4 num. 32: la Nota de Crédito está «vinculada a un Comprobante Fiscal» (los del Art. 6). La Nota de
-        // Débito admite «el Comprobante Fiscal o el documento» (Art. 28 num. 3 b), así que no se restringe.
-        if (!COMPROBANTES_FISCALES.includes(tipoRef)) {
-          problemas.push({
-            codigo: 'REFERENCIA_TIPO',
-            mensaje: `Una Nota de Crédito se aplica a un Comprobante Fiscal (Art. 6); el documento ${r.numero} es ${TIPOS_DOCUMENTO[tipoRef]}.`,
-            campo: 'referencia.numero',
-          });
-        }
+      if (r.numero && esNumeroValido(r.numero)) {
+        const problema = problemaDeTipoReferencia(tipo, r.numero, parsearNumero(r.numero));
+        if (problema) problemas.push(problema);
       }
     }
     if (!entrada.motivo?.trim()) problemas.push({ codigo: 'MOTIVO', mensaje: 'Las notas de crédito y débito requieren el motivo.', campo: 'motivo' });
@@ -510,7 +538,7 @@ export function validarEntrada(
     if (!c.nombre?.trim() && !problemas.some((p) => p.codigo === 'CLIENTE_NOMBRE'))
       problemas.push({ codigo: 'CLIENTE_NOMBRE', mensaje: 'Las notas de crédito y débito requieren el nombre del adquirente (Arts. 26 y 28).', campo: 'cliente.nombre' });
     // Arts. 26 y 28 num. 1-2: piden el RTN del adquirente, sin alternativa de CONSUMIDOR FINAL.
-    if (!c.rtn) problemas.push({ codigo: 'NOTA_CLIENTE_RTN', mensaje: 'Las notas de crédito y débito requieren el RTN del adquirente (Arts. 26 y 28).', campo: 'cliente.rtn' });
+    if (!tieneRTN) problemas.push({ codigo: 'NOTA_CLIENTE_RTN', mensaje: 'Las notas de crédito y débito requieren el RTN del adquirente (Arts. 26 y 28).', campo: 'cliente.rtn' });
     // Arts. 26 num. 9 y 28 num. 8: moneda nacional Lempira.
     if (moneda !== 'HNL') problemas.push({ codigo: 'NOTA_MONEDA', mensaje: 'Las notas de crédito y débito se emiten en Lempiras (Arts. 26 y 28).', campo: 'moneda' });
   }
@@ -546,7 +574,7 @@ export function validarEntrada(
     // Con exoneración no hay base gravada (baseCreditoFiscal = 0), así que `+` → `-` es equivalente aquí.
     // Stryker disable next-line ArithmeticOperator: equivalente (ver arriba)
     const noGravado = totales.importeExento + totales.importeExonerado;
-    if (c.rtn && noGravado > 0n && totales.baseCreditoFiscal > 0n) {
+    if (rtn && noGravado > 0n && totales.baseCreditoFiscal > 0n) {
       problemas.push({
         codigo: 'AVISO_VENTA_MIXTA',
         mensaje: 'Venta mixta: para el crédito fiscal del comprador solo cuenta lo gravado (Art. 11 num. 3), ' +
@@ -554,7 +582,7 @@ export function validarEntrada(
         campo: 'lineas',
       });
     }
-    const identificado = Boolean(c.rtn) || (Boolean(c.nombre?.trim()) && Boolean(c.identificacion?.numero?.trim()));
+    const identificado = tieneRTN || (Boolean(c.nombre?.trim()) && Boolean(c.identificacion?.numero?.trim()));
     if (totalLempiras6 > umbral6 && !identificado) {
       problemas.push({
         codigo: 'CONSUMIDOR_FINAL_IDENTIFICACION',
@@ -631,9 +659,13 @@ export function construirDocumento(
   });
 
   const c = entrada.cliente ?? {};
+  const rtn = rtnDelCliente(c);
+  const id = c.identificacion;
   const cliente: DocumentoFiscal['cliente'] = {
-    ...c,
-    ...(c.rtn ? { rtn: limpiarIdentificador(c.rtn) } : {}),
+    ...(c.nombre !== undefined ? { nombre: c.nombre } : {}),
+    ...(rtn ? { rtn } : {}),
+    ...(id && id.tipo !== 'RTN' ? { identificacion: { tipo: id.tipo, numero: id.numero } } : {}),
+    ...(c.direccion !== undefined ? { direccion: c.direccion } : {}),
     nombreImpreso: c.nombre?.trim() || CONSUMIDOR_FINAL,
   };
 
@@ -646,7 +678,7 @@ export function construirDocumento(
     rangoAutorizado: formatearRango(autorizacion),
     fechaLimiteEmision: autorizacion.fechaLimiteEmision,
     fechaEmision: entrada.fechaEmision!,
-    emisor: { ...entrada.emisor, rtn: limpiarIdentificador(entrada.emisor.rtn) },
+    emisor: { ...datosDelEmisor(entrada.emisor), rtn: limpiarIdentificador(entrada.emisor.rtn) },
     cliente,
     moneda,
     preciosIncluyenISV,
@@ -657,12 +689,25 @@ export function construirDocumento(
     estado: 'EMITIDO',
   };
   if (entrada.horaEmision) doc.horaEmision = entrada.horaEmision;
-  if (entrada.exoneracion) doc.exoneracion = entrada.exoneracion;
+  if (entrada.exoneracion) {
+    const { ordenCompraExenta, constanciaRegistroExonerado, registroSAG } = entrada.exoneracion;
+    doc.exoneracion = {
+      ...(ordenCompraExenta !== undefined ? { ordenCompraExenta } : {}),
+      ...(constanciaRegistroExonerado !== undefined ? { constanciaRegistroExonerado } : {}),
+      ...(registroSAG !== undefined ? { registroSAG } : {}),
+    };
+  }
   if (moneda !== 'HNL') doc.tipoCambio = Number(escaladoATexto(leerTipoCambio(entrada.tipoCambio)!, 6));
   if (entrada.referencia) {
     // El número se guarda con guiones para poder buscar las notas de un documento.
     const r = entrada.referencia;
-    doc.referencia = esNumeroValido(r.numero) ? { ...r, numero: formatearNumero(parsearNumero(r.numero)) } : r;
+    doc.referencia = {
+      cai: r.cai,
+      numero: esNumeroValido(r.numero) ? formatearNumero(parsearNumero(r.numero)) : r.numero,
+      fecha: r.fecha,
+      ...(r.moneda !== undefined ? { moneda: r.moneda } : {}),
+      ...(r.tipoCambio !== undefined ? { tipoCambio: r.tipoCambio } : {}),
+    };
   }
   if (entrada.motivo) doc.motivo = entrada.motivo;
   if (entrada.condicionPago) doc.condicionPago = entrada.condicionPago;

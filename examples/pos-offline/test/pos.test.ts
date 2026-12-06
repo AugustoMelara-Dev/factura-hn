@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { eventosAuditoria, registrarAutorizacion, renderizarTexto } from 'factura-hn';
-import { crearPOS } from '../src/pos';
+import { crearPOS, prepararEnvio } from '../src/pos';
 
 // node:sqlite se carga con require para que el empaquetador de las pruebas no intente resolverlo.
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -74,17 +74,54 @@ describe('POS fuera de línea', () => {
     expect(pos.pendientesDeEnviar()).toBe(3);
     const recibidos: string[] = [];
     let conexion = false;
-    const enviar = async (a: { evento: string; documento: { numero: string } }) => {
+    const enviar = async (a: { evento: string; documento: { numero: string; estado: string } }) => {
       if (!conexion && recibidos.length === 1) throw new Error('sin internet');
-      recibidos.push(`${a.evento} ${a.documento.numero}`);
+      recibidos.push(`${a.evento} ${a.documento.numero} ${a.documento.estado}`);
     };
     expect(await pos.sincronizar(enviar)).toBe(1);
     conexion = true;
     expect(await pos.sincronizar(enviar)).toBe(2);
-    expect(recibidos).toEqual(['documento.emitido 000-001-01-00000001', 'documento.emitido 000-001-01-00000002', 'documento.anulado 000-001-01-00000001']);
+    expect(recibidos).toEqual([
+      'documento.emitido 000-001-01-00000001 EMITIDO', 'documento.emitido 000-001-01-00000002 EMITIDO', 'documento.anulado 000-001-01-00000001 ANULADO',
+    ]);
     expect(pos.pendientesDeEnviar()).toBe(0);
   });
 
+  it('migra una cola anterior y conserva la instantánea de cada evento en los reintentos', async () => {
+    const { db, pos } = await posListo();
+    const { documento } = await pos.vender('venta-legada-1', venta);
+    await pos.anular(documento.numero, 'Error de digitación');
+    db.exec('ALTER TABLE pos_salida DROP COLUMN documento');
+
+    const migrado = crearPOS({ db, emisor: EMISOR, establecimiento: '000', puntoEmision: '001', reloj });
+    const intentos: string[] = [];
+    expect(await migrado.sincronizar(async (a) => {
+      intentos.push(JSON.stringify(a));
+      throw new Error('Respuesta perdida.');
+    })).toBe(0);
+    expect(await migrado.sincronizar(async (a) => { intentos.push(JSON.stringify(a)); })).toBe(2);
+    expect(intentos[0]).toBe(intentos[1]);
+    expect(JSON.parse(intentos[0]!)).toMatchObject({ id: 1, documento: { estado: 'EMITIDO' } });
+    expect(JSON.parse(intentos[2]!)).toMatchObject({ id: 2, documento: { estado: 'ANULADO' } });
+  });
+
+  it('la sincronización exige HTTPS directo; HTTP local explícito nunca envía facturas reales', async () => {
+    expect(() => prepararEnvio('http://127.0.0.1:9000')).toThrow('HTTPS');
+    expect(() => prepararEnvio('http://central.example', true)).toThrow('HTTPS');
+    const { pos } = await posListo();
+    const { documento } = await pos.vender('venta-transporte-1', venta);
+    const aviso = { id: 1, evento: 'documento.emitido', documento };
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(prepararEnvio('http://127.0.0.1:9000', true)(aviso)).rejects.toThrow('documentos de prueba');
+      expect(fetch).not.toHaveBeenCalled();
+      await prepararEnvio('https://central.example')(aviso);
+      expect(fetch).toHaveBeenCalledWith(new URL('https://central.example'), expect.objectContaining({ redirect: 'error' }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('estado del CAI con alerta cuando se acerca el fin del rango', async () => {
     const { pos } = await posListo(10);
     for (let i = 0; i < 9; i++) await pos.vender(`venta-r-${String(i).padStart(4, '0')}`, venta);

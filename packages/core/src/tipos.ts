@@ -99,7 +99,10 @@ export interface Cliente {
   nombre?: string;
   /** RTN del cliente. Obligatorio si el cliente necesita la factura como crédito fiscal, costo o gasto. */
   rtn?: string;
-  /** Identificación de consumidor final (obligatoria cuando el total supera el umbral, L 10,000 por defecto). */
+  /**
+   * Identificación de consumidor final (obligatoria cuando el total supera el umbral, L 10,000 por defecto).
+   * Si es de tipo RTN, equivale a `rtn` y se guarda en ese campo; si se indican ambos, deben coincidir.
+   */
   identificacion?: { tipo: TipoIdentificacion; numero: string };
   direccion?: string;
 }

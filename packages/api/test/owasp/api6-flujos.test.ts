@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, expect, it } from 'vitest';
 import { crearApp } from '../../src/app';
 import { crearTenant } from '../../src/operador';
-import { caiAleatorio, cerrarPool, cliente, FECHA_LIMITE, nombreTenant, poolPrueba, ROL, tenantListo, venta } from '../ayuda';
+import { caiAleatorio, cerrarPool, cliente, cofrePrueba, FECHA_LIMITE, nombreTenant, poolPrueba, ROL, tenantListo, venta } from '../ayuda';
 import { conBase, emitir, json, PERIODO } from './comun';
 
 afterAll(cerrarPool);
@@ -46,7 +46,7 @@ conBase('API6 · flujos de negocio sensibles', () => {
     const pool = await poolPrueba();
     const { llaveAdmin } = await crearTenant(pool, { tenant: nombreTenant('prueba'), nombre: 'Sandbox', modo: 'prueba' });
     expect(llaveAdmin.startsWith('fhn_test_')).toBe(true);
-    const sandbox = cliente(crearApp({ pool, modo: 'alojado', rol: ROL, registrar: () => undefined }), llaveAdmin);
+    const sandbox = cliente(crearApp({ pool, modo: 'alojado', rol: ROL, cofre: cofrePrueba, registrar: () => undefined }), llaveAdmin);
     const real = await sandbox('POST', '/v1/autorizaciones', {
       cai: caiAleatorio(), tipoDocumento: '01', establecimiento: '000', puntoEmision: '007', rangoInicial: 1, rangoFinal: 10, fechaLimiteEmision: FECHA_LIMITE,
     });

@@ -188,8 +188,9 @@ export interface OpcionesTransmision<X, P> {
   producir: (tx: X, preparado: P, escribir: Escribir) => Promise<void>;
   /**
    * Después de cerrar la transacción y antes de enviar la última parte: p. ej. registrar en la bitácora. No
-   * corre si `preparar` falló. `completo` es false si la respuesta se cortó o `producir` falló. Si lanza con
-   * `completo`, la respuesta se corta con error: el cliente no recibe el archivo completo sin ese registro.
+   * corre si `preparar` falló. `completo` indica que la producción y la transacción terminaron bien y el cuerpo
+   * seguía abierto al iniciar el registro; no confirma que el cliente haya recibido la última parte.
+   * Si el registro falla, la respuesta se corta con error y no se envía la parte retenida.
    */
   alTerminar?: (preparado: P, completo: boolean) => Promise<void>;
   /** Se llama una vez, cuando todo terminó (bien, con error o cortado). */
@@ -218,6 +219,7 @@ export function transmitir<X, P>(o: OpcionesTransmision<X, P>): Promise<{ prepar
   const esperaMs = o.esperaEscrituraMs ?? ESPERA_ESCRITURA_MS;
   let cortado = false;
   let pendiente = '';
+  let ultimaParte: Uint8Array | undefined;
   let plazoTotal: ReturnType<typeof setTimeout> | undefined;
   // Se resuelve al cortar: una escritura pendiente no espera a que el abort de la corriente la desbloquee.
   let avisarCorte!: () => void;
@@ -228,11 +230,16 @@ export function transmitir<X, P>(o: OpcionesTransmision<X, P>): Promise<{ prepar
   const cortar = (motivo: unknown) => {
     if (cortado) return;
     cortado = true;
+    pendiente = '';
+    ultimaParte = undefined;
     avisarCorte();
     // Siempre con un error: un motivo vacío terminaría la respuesta como si estuviera completa.
     escritor.abort(motivo ?? new Error('Reporte cortado.')).catch(() => undefined);
   };
+  // El lector puede cancelar mientras no hay ninguna escritura en curso (p. ej. entre páginas).
+  void escritor.closed.catch(cortar);
   const enviar = async (bytes: Uint8Array): Promise<boolean> => {
+    if (cortado) return false;
     let reloj: ReturnType<typeof setTimeout> | undefined;
     const vencido = new Promise<'vencido'>((r) => {
       reloj = setTimeout(() => r('vencido'), esperaMs);
@@ -240,8 +247,8 @@ export function transmitir<X, P>(o: OpcionesTransmision<X, P>): Promise<{ prepar
     try {
       const r = await Promise.race([escritor.write(bytes).then(() => 'ok' as const), vencido, corte]);
       if (r === 'vencido') cortar(new Error('El cliente no recibió la respuesta a tiempo.'));
-    } catch {
-      cortado = true; // el cliente canceló
+    } catch (e) {
+      cortar(e);
     } finally {
       clearTimeout(reloj);
     }
@@ -249,9 +256,17 @@ export function transmitir<X, P>(o: OpcionesTransmision<X, P>): Promise<{ prepar
   };
   const vaciar = async (): Promise<boolean> => {
     if (cortado) return false;
+    if (!pendiente) return true;
     const bytes = codificador.encode(pendiente);
     pendiente = '';
+    if (ultimaParte && !(await enviar(ultimaParte))) return false;
+    ultimaParte = undefined;
     for (let i = 0; i < bytes.length; i += TAMANO_PARTE) {
+      if (o.alTerminar && i + TAMANO_PARTE >= bytes.length) {
+        // Retén la última parte incluso cuando el tamaño coincide con el límite. No retengas el búfer entero.
+        ultimaParte = bytes.slice(i);
+        break;
+      }
       if (!(await enviar(bytes.subarray(i, i + TAMANO_PARTE)))) return false;
     }
     return true;
@@ -263,34 +278,38 @@ export function transmitir<X, P>(o: OpcionesTransmision<X, P>): Promise<{ prepar
   };
 
   return new Promise((resolve, reject) => {
-    let iniciado = false;
-    let preparado: P;
+    let inicio: { preparado: P } | undefined;
     // `Promise.resolve().then`: si `ejecutar` lanza sin devolver una promesa, igual se rechaza y se libera.
-    Promise.resolve()
+    void Promise.resolve()
       .then(() => o.ejecutar(async (tx) => {
-        preparado = await o.preparar(tx);
-        iniciado = true;
+        const preparado = await o.preparar(tx);
+        inicio = { preparado };
         plazoTotal = setTimeout(() => cortar(new Error('La respuesta superó el tiempo máximo.')), o.duracionMaxMs ?? DURACION_MAX_REPORTE_MS);
         resolve({ preparado, cuerpo: readable });
         await o.producir(tx, preparado, escribir);
+        if (o.alTerminar) await vaciar();
       }))
-      // La transacción ya terminó (conexión devuelta): `alTerminar` y lo que queda pendiente (menos de una parte).
+      .catch((e: unknown) => {
+        const informar = inicio && !cortado;
+        cortar(e);
+        if (!inicio) reject(e);
+        else if (informar) o.registrar('Error al transmitir un reporte', e);
+      })
+      // La transacción ya devolvió la conexión. Con auditoría, solo queda por enviar la última parte.
       .then(async () => {
-        const completo = !cortado;
+        if (!inicio) return;
         if (o.alTerminar) {
           try {
-            await o.alTerminar(preparado, completo);
+            await o.alTerminar(inicio.preparado, !cortado);
           } catch (e) {
-            o.registrar('Error al cerrar un reporte transmitido', e);
             cortar(e);
+            o.registrar('Error al cerrar un reporte transmitido', e);
           }
+          if (ultimaParte) await enviar(ultimaParte);
+        } else {
+          await vaciar();
         }
-        if (await vaciar()) escritor.close().catch(() => undefined);
-      }, async (e: unknown) => {
-        if (!iniciado) return reject(e);
-        if (!cortado) o.registrar('Error al transmitir un reporte', e);
-        cortar(e);
-        await o.alTerminar?.(preparado, false).catch((e2: unknown) => o.registrar('Error al cerrar un reporte transmitido', e2));
+        if (!cortado) await escritor.close();
       })
       .catch((e: unknown) => cortar(e))
       .finally(() => {

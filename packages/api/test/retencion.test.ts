@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { mantenimientoApi, migrarApi } from '../src/esquema';
+import { mantenimientoApi, migrarApi, VERSION_ESQUEMA_API } from '../src/esquema';
 import { cerrarPool, poolPrueba, ROL, tenantListo, URL_PG, venta } from './ayuda';
 
 afterAll(cerrarPool);
@@ -101,6 +101,49 @@ describe.skipIf(!URL_PG)('retención de idempotencia y entregas', () => {
       [tenant, f.webhook_id, f.evento, f.clave],
     );
     expect(otra.rowCount).toBe(0);
+  });
+
+  it('con FORCE RLS borra solo webhooks que cumplieron la retención desde la desactivación, con sus entregas', async (ctx) => {
+    const p = await poolPrueba();
+    if (!(await p.query('SELECT rolsuper FROM pg_roles WHERE rolname = current_user')).rows[0]?.rolsuper) return ctx.skip();
+    const sufijo = randomUUID().slice(0, 8);
+    const [esquema, dueno, rol] = [`prueba_retencion_${sufijo}`, `retencion_dueno_${sufijo}`, `retencion_app_${sufijo}`];
+    await p.query(`CREATE ROLE ${dueno} LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS; CREATE SCHEMA ${esquema} AUTHORIZATION ${dueno}`);
+    const u = new URL(URL_PG!);
+    u.username = dueno;
+    u.searchParams.set('options', `-c search_path=${esquema}`);
+    const propio = new pg.Pool({ connectionString: u.toString(), max: 2 });
+    try {
+      await migrarApi(propio, rol);
+      const w = `${esquema}.api_webhooks`;
+      const e = `${esquema}.api_entregas`;
+      await p.query(`INSERT INTO ${esquema}.api_tenants (tenant, nombre) VALUES ('sin-llaves', 'Uno'), ('otro', 'Otro')`);
+      // Una fila legada carece de fecha: la antigüedad de creado no debe causar el borrado durante la migración.
+      await p.query(`ALTER TABLE ${w} DISABLE TRIGGER fhn_api_webhook_desactivado;
+                     INSERT INTO ${w} (tenant, url, secreto, eventos, activo, creado)
+                     VALUES ('sin-llaves', 'legado', 'secreto', '{}', false, now() - interval '90 days');
+                     ALTER TABLE ${w} ENABLE TRIGGER fhn_api_webhook_desactivado`);
+      await p.query(`DELETE FROM ${esquema}.fhn_migraciones WHERE clave = $1`, [`api-v${VERSION_ESQUEMA_API}-${rol}`]);
+      await migrarApi(propio, rol);
+      expect((await p.query(`SELECT desactivado > now() - interval '1 minute' AS reciente FROM ${w} WHERE url = 'legado'`)).rows)
+        .toEqual([{ reciente: true }]);
+
+      await p.query(`INSERT INTO ${w} (tenant, url, secreto, eventos, creado)
+                     VALUES ('sin-llaves', 'vencido', 'secreto', '{}', now() - interval '90 days'),
+                            ('otro', 'reciente', 'secreto', '{}', now() - interval '90 days'),
+                            ('otro', 'activo', 'secreto', '{}', now() - interval '90 days');
+                     UPDATE ${w} SET activo = false WHERE url IN ('vencido', 'reciente');
+                     UPDATE ${w} SET desactivado = now() - interval '31 days' WHERE url = 'vencido';
+                     UPDATE ${w} SET activo = false WHERE url = 'vencido';
+                     INSERT INTO ${e} (tenant, webhook_id, evento, clave, cuerpo)
+                     SELECT tenant, id, 'documento.emitido', 'uno', '{}' FROM ${w}`);
+      await expect(mantenimientoApi(propio, rol, 30)).resolves.toEqual({ compactadas: 0, entregasBorradas: 1 });
+      expect((await p.query(`SELECT url FROM ${w} ORDER BY url`)).rows.map((f) => f.url)).toEqual(['activo', 'legado', 'reciente']);
+      expect((await p.query(`SELECT count(*)::int AS n FROM ${e}`)).rows).toEqual([{ n: 3 }]);
+    } finally {
+      await propio.end();
+      await p.query(`DROP SCHEMA ${esquema} CASCADE; DROP ROLE IF EXISTS ${rol}; DROP ROLE ${dueno}`);
+    }
   });
 
   it('la compactación usa el índice parcial de lo que falta compactar (no recorre lo ya compactado)', async () => {

@@ -37,7 +37,17 @@ ejecutarContratoAlmacen({ describe, it }, {
   cerrar: async (a) => conexiones.get(a)?.close(),
 });
 
-describe('la base protege los documentos aunque se edite a mano', () => {
+it('revierte el esquema si falla una migración y permite reintentar', () => {
+  const db = new DatabaseSync(':memory:');
+  abiertas.add(db);
+  db.exec('CREATE TABLE fhn_eventos (id INTEGER PRIMARY KEY)');
+  expect(() => new AlmacenSQLite(db)).toThrow(/identificador/);
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([{ name: 'fhn_eventos' }]);
+  db.exec('DROP TABLE fhn_eventos');
+  expect(() => new AlmacenSQLite(db)).not.toThrow();
+});
+
+describe('disparadores contra cambios accidentales', () => {
   const preparar = async () => {
     const a = abrir(join(carpeta, `m${++n}.db`));
     await registrarAutorizacion(a, D.autorizacion('CAI-A', 1, 100));
@@ -53,13 +63,32 @@ describe('la base protege los documentos aunque se edite a mano', () => {
   it('un documento anulado no vuelve a EMITIDO y un emitido no cambia de número', async () => {
     const { db, doc } = await preparar();
     expect(() => db.prepare("UPDATE fhn_documentos SET correlativo = 9 WHERE numero = ?").run(doc.numero)).toThrow(/solo puede anularse/);
-    db.prepare("UPDATE fhn_documentos SET estado = 'ANULADO' WHERE numero = ?").run(doc.numero);
+    expect(() => db.prepare("UPDATE fhn_documentos SET estado = 'ANULADO' WHERE numero = ?").run(doc.numero)).toThrow(/solo puede anularse/);
+    const actualizar = db.prepare("UPDATE fhn_documentos SET estado = 'ANULADO', datos = ? WHERE numero = ?");
+    expect(() => actualizar.run(JSON.stringify({ ...doc, estado: 'ANULADO' }), doc.numero)).toThrow(/solo puede anularse/);
+    const anulacion = { motivo: 'Error de captura', fecha: '2026-11-18', hora: '10:00' };
+    actualizar.run(JSON.stringify({ ...doc, estado: 'ANULADO', anulacion }), doc.numero);
     expect(() => db.prepare("UPDATE fhn_documentos SET estado = 'EMITIDO' WHERE numero = ?").run(doc.numero)).toThrow(/solo puede anularse/);
+  });
+
+  it('rechaza insertar un documento con estados distintos en la columna y el JSON', async () => {
+    const { db, doc } = await preparar();
+    const insertar = db.prepare(
+      "INSERT INTO fhn_documentos SELECT ?, identificador, correlativo + 1, fecha_emision, estado, json_remove(datos, '$.estado') FROM fhn_documentos WHERE numero = ?",
+    );
+    expect(() => insertar.run('000-001-01-00000002', doc.numero)).toThrow(/debe estar emitido/);
   });
 
   it('la serie no retrocede ni repite', async () => {
     const { db } = await preparar();
     expect(() => db.prepare("UPDATE fhn_series SET ultimo = 0 WHERE identificador = '000-001-01'").run()).toThrow(/no retrocede/);
+    expect(() => db.prepare("UPDATE fhn_series SET identificador = '000-002-01'").run()).toThrow(/no se modifica/);
+  });
+
+  it('los disparadores de borrado también cubren REPLACE en la conexión del almacén', async () => {
+    const { db } = await preparar();
+    expect(() => db.exec('INSERT OR REPLACE INTO fhn_documentos SELECT * FROM fhn_documentos')).toThrow(/no se borran/);
+    expect(() => db.exec('INSERT OR REPLACE INTO fhn_series SELECT * FROM fhn_series')).toThrow(/no se borran/);
   });
 
   it('Art. 53 num. 2: una autorización no se edita y al anular el contenido del documento no cambia', async () => {

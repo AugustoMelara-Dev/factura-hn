@@ -5,10 +5,11 @@
 import type pg from 'pg';
 import { registrarAutorizacion } from 'factura-hn';
 import { autorizacionDemo, EMISOR_DEMO, LEYENDA_PRUEBA, PREFIJO_CAI_DEMO } from 'factura-hn/demo';
-import { AlmacenPostgres } from '@factura-hn/postgres';
+import { AlmacenPostgres, TABLAS_FISCALES } from '@factura-hn/postgres';
 import { generarLlave, generarTokenMcp, type ModoTenant, type RolLlave } from './llaves';
-import { ROL_POR_DEFECTO } from './esquema';
+import { ROL_POR_DEFECTO, TABLAS_API_FORZADAS, TABLAS_API_SIN_FORZAR } from './esquema';
 import { CONSOLA_POR_DEFECTO } from './errores';
+import type { CofreSecretos } from './webhooks';
 
 export const TENANT_LOCAL = 'local';
 const TENANT = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -181,12 +182,15 @@ export async function iniciarLocal(
   pool: pg.Pool,
   o: { demo?: boolean; rol?: string; hoy?: Date } = {},
 ): Promise<{ localSinLlaveAdmin: boolean; hayDemo: boolean; demo?: { llaveAdmin: string; llaveCaja: string } }> {
-  if (!(await existeTenant(pool, TENANT_LOCAL))) {
-    await enTenant(pool, TENANT_LOCAL, async (c) => {
-      await c.query("INSERT INTO api_tenants (tenant, nombre, modo) VALUES ($1, $2, 'produccion')", [TENANT_LOCAL, 'Instalación local']);
+  await enTenant(pool, TENANT_LOCAL, async (c) => {
+    const creado = await c.query(
+      "INSERT INTO api_tenants (tenant, nombre, modo) VALUES ($1, $2, 'produccion') ON CONFLICT (tenant) DO NOTHING",
+      [TENANT_LOCAL, 'Instalación local'],
+    );
+    if (creado.rowCount) {
       await c.query("INSERT INTO api_bitacora (tenant, actor, accion, detalle) VALUES ($1, 'operador', 'tenant.creado', '{}')", [TENANT_LOCAL]);
-    });
-  }
+    }
+  });
   const localSinLlaveAdmin = await enTenant(pool, TENANT_LOCAL, async (c) =>
     !(await c.query("SELECT 1 FROM api_llaves WHERE tenant = $1 AND rol = 'admin' AND revocada IS NULL", [TENANT_LOCAL])).rowCount,
   );
@@ -197,6 +201,46 @@ export async function iniciarLocal(
     r.hayDemo = true;
   }
   return r;
+}
+
+interface EstadoLocal {
+  ajenos: boolean;
+  local_preparado: boolean;
+  local_sin_llave_admin: boolean;
+  hay_demo: boolean;
+}
+
+/** Comprueba una instalación ya preparada desde el LOGIN de la API, con una sola instantánea de lectura. */
+export async function exigirLocalPreparado(
+  pool: pg.Pool,
+  o: { rol: string; consola: string; demo: boolean },
+): Promise<{ localSinLlaveAdmin: boolean; hayDemo: boolean }> {
+  const preparar = `Ejecuta «${o.consola} migrar --preparar-local» con la conexión del dueño.`;
+  const c = await pool.connect();
+  let estado: EstadoLocal | undefined;
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const r = await c.query<EstadoLocal>('SELECT * FROM fhn_api_estado_local()');
+    // Además del permiso de sondeo, el LOGIN debe poder adoptar el rol de la aplicación al atender.
+    await c.query("SELECT set_config('role', $1, true)", [o.rol]);
+    await c.query('COMMIT');
+    estado = r.rows[0];
+  } catch {
+    await c.query('ROLLBACK').catch(() => undefined);
+    throw new Error(`No se pudo comprobar la instalación local con el rol de la API. ${preparar}`);
+  } finally {
+    c.release();
+  }
+  if (estado?.ajenos === true) {
+    throw new Error(
+      'La base tiene tenants de otros negocios y el modo local es para un solo negocio. ' +
+        'Revísala con el dueño de las tablas o usa FHN_MODO=alojado si la base sirve a varios negocios.',
+    );
+  }
+  if (estado?.ajenos !== false || estado.local_preparado !== true || (o.demo && estado.hay_demo !== true)) {
+    throw new Error(`La base no está preparada para el modo local. ${preparar}`);
+  }
+  return { localSinLlaveAdmin: estado.local_sin_llave_admin, hayDemo: estado.hay_demo };
 }
 
 /**
@@ -235,16 +279,15 @@ export async function esDemoFicticio(pool: pg.Pool): Promise<boolean> {
 /**
  * Tenants distintos de `local` y `demo` que siguen en uso, para negarse a arrancar en modo local con datos de
  * varios negocios. Se ignoran los desactivados (`activo = false`) sin llaves activas. Corre con el dueño de las
- * tablas. `api_tenants` fuerza RLS también al dueño, así que cada tenant se revisa con su tenant fijado; los
- * candidatos salen de `api_llaves` (no fuerza RLS al dueño, y todo tenant creado con la consola tiene al menos
- * una llave) y de `api_tenants` (visible completa solo para un superusuario).
+ * tablas. `api_tenants` fuerza RLS también al dueño, así que cada tenant se revisa con su tenant fijado.
+ * El índice privado permite encontrar candidatos incluso si no tienen llaves.
  */
 export async function tenantsAjenosAlModoLocal(pool: pg.Pool, maximo = 5): Promise<string[]> {
   const c = await pool.connect();
   try {
-    await c.query('BEGIN');
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const candidatos = (await c.query<{ tenant: string }>(
-      `SELECT tenant FROM (SELECT tenant FROM api_llaves UNION SELECT tenant FROM api_tenants) t
+      `SELECT tenant FROM (SELECT tenant FROM api_llaves UNION SELECT tenant FROM api_tenants_indice) t
         WHERE tenant NOT IN ($1, $2) ORDER BY tenant`,
       [TENANT_LOCAL, TENANT_DEMO],
     )).rows.map((f) => f.tenant);
@@ -297,6 +340,41 @@ export function errorTenantsAjenos(ajenos: string[]): string {
   ].join('\n');
 }
 
+/**
+ * Recifra ambos secretos en una sola transacción del dueño. Se conservan los plazos de gracia y los secretos
+ * ya cifrados. Devuelve el número de webhooks modificados (un webhook con dos secretos cuenta una vez).
+ */
+export async function recifrarSecretosWebhook(pool: pg.Pool, cofre: CofreSecretos): Promise<number> {
+  if (!cofre.cifra) return 0;
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const tenants = await c.query<{ tenant: string }>('SELECT tenant FROM api_webhooks_tenants ORDER BY tenant');
+    let total = 0;
+    for (const { tenant } of tenants.rows) {
+      await c.query("SELECT set_config('factura_hn.tenant', $1, true)", [tenant]);
+      const filas = await c.query<{ id: string; secreto: string; secreto_anterior: string | null }>(
+        `SELECT id, secreto, secreto_anterior FROM api_webhooks WHERE tenant = $1
+          AND (secreto LIKE 'plano:%' OR secreto_anterior LIKE 'plano:%') ORDER BY id FOR UPDATE`,
+        [tenant],
+      );
+      const cifrar = (s: string | null) => s?.startsWith('plano:') ? cofre.guardar(cofre.leer(s)) : s;
+      for (const f of filas.rows) {
+        await c.query('UPDATE api_webhooks SET secreto = $3, secreto_anterior = $4 WHERE tenant = $1 AND id = $2',
+          [tenant, f.id, cifrar(f.secreto), cifrar(f.secreto_anterior)]);
+      }
+      total += filas.rows.length;
+    }
+    await c.query('COMMIT');
+    return total;
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
 async function crearDemo(pool: pg.Pool, o: { rol?: string; hoy?: Date }): Promise<{ llaveAdmin: string; llaveCaja: string }> {
   const { llaveAdmin } = await crearTenantSinReserva(pool, { tenant: TENANT_DEMO, nombre: 'Demostración (CAI ficticio)', modo: 'prueba' });
   await enTenant(pool, TENANT_DEMO, (c) => c.query('INSERT INTO api_emisores (tenant, datos) VALUES ($1, $2)', [TENANT_DEMO, JSON.stringify(EMISOR_DEMO)]));
@@ -313,52 +391,66 @@ async function crearDemo(pool: pg.Pool, o: { rol?: string; hoy?: Date }): Promis
 // --- Modo demo (FHN_MODO=demo) -----------------------------------------------------------------------------------
 
 /** Tablas con columna `tenant`: la revisión del modo demo las mira todas. */
-const TABLAS_CON_TENANT = [
-  'api_tenants', 'api_llaves', 'api_emisores', 'api_idempotencia', 'api_webhooks', 'api_entregas', 'api_uso', 'api_bitacora',
-  'fhn_documentos', 'fhn_autorizaciones', 'fhn_series', 'fhn_eventos',
-] as const;
+const TABLAS_CON_TENANT = [...TABLAS_API_FORZADAS, ...TABLAS_API_SIN_FORZAR, ...TABLAS_FISCALES];
 
 /**
  * Por qué una base no sirve para el modo demo, o `[]`. El modo demo no debe compartir base con datos
  * reales, y la revisión falla cerrada: cualquier tenant con filas en cualquier tabla (aunque no tenga llaves) que no
  * sea un entorno de la demostración, cualquier tenant de producción y cualquier CAI real (en autorizaciones o en
- * documentos) la descartan. Corre con el dueño de las tablas. Como varias tablas fuerzan RLS también a su dueño, en
- * una transacción que se revierte al final quita ese forzado para ver todas las filas (si el rol no salta RLS ya).
+ * documentos) la descartan. Se ejecuta antes de migrar: una base vacía no tiene tablas y una versión anterior
+ * puede no tener aún `modo` o `api_demo_entornos` (en ese caso ninguna fila se considera parte de la demo).
+ * Un dueño sin BYPASSRLS quita FORCE solo sobre las tablas forzadas y solo dentro de la transacción que se revierte.
  */
 export async function datosRealesEnBase(pool: pg.Pool): Promise<string[]> {
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
+    // Solo el esquema que recibirá la migración; una tabla homónima en el resto del search_path no cuenta.
+    await c.query("SELECT set_config('search_path', format('%I, pg_temp', current_schema()), true)");
+    const tablas = new Map((await c.query<{ relname: string; relkind: string; relforcerowsecurity: boolean; tiene_modo: boolean }>(
+      `SELECT relname, relkind, relforcerowsecurity,
+              EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c.oid AND attname = 'modo' AND NOT attisdropped) AS tiene_modo
+         FROM pg_class c WHERE relnamespace = current_schema()::regnamespace AND relname = ANY($1)`,
+      [TABLAS_CON_TENANT],
+    )).rows.map((f) => [f.relname, f]));
+    if (!tablas.size) return [];
+    // Si la conexión no puede ver todas las filas, la consulta debe fallar en vez de dar un falso «vacío».
+    await c.query('SET LOCAL row_security = off');
     const yo = (await c.query<{ salta: boolean }>('SELECT rolsuper OR rolbypassrls AS salta FROM pg_roles WHERE rolname = current_user')).rows[0];
-    if (!yo?.salta) {
-      for (const t of [...TABLAS_CON_TENANT, 'api_demo_entornos']) await c.query(`ALTER TABLE ${t} NO FORCE ROW LEVEL SECURITY`);
+    const presentes = TABLAS_CON_TENANT.filter((t) => tablas.has(t));
+    for (const t of presentes) {
+      const tabla = tablas.get(t)!;
+      if (tabla.relkind !== 'r' && tabla.relkind !== 'p') throw new Error(`FHN_MODO=demo: el esquema de la base no es compatible (${t} no es una tabla).`);
+      if (!yo?.salta && tabla.relforcerowsecurity) await c.query(`ALTER TABLE ${t} NO FORCE ROW LEVEL SECURITY`);
     }
-    const union = TABLAS_CON_TENANT.map((t) => `SELECT tenant FROM ${t}`).join(' UNION ');
+    const vacio = 'SELECT NULL::text AS tenant WHERE false';
+    const todos = presentes.map((t) => `SELECT tenant FROM ${t}`).join(' UNION ');
+    const reales = [
+      tablas.has('fhn_autorizaciones') && "SELECT tenant FROM fhn_autorizaciones WHERE NOT starts_with(upper(btrim(cai)), 'DEMO00-NO-VALIDO-')",
+      tablas.has('fhn_documentos') && "SELECT tenant FROM fhn_documentos WHERE NOT starts_with(upper(btrim(coalesce(datos->>'cai', ''))), 'DEMO00-NO-VALIDO-')",
+    ].filter(Boolean).join(' UNION ') || vacio;
+    const modos = tablas.get('api_tenants')?.tiene_modo ? 'SELECT tenant, modo FROM api_tenants' : 'SELECT NULL::text AS tenant, NULL::text AS modo WHERE false';
+    const entornos = tablas.has('api_demo_entornos') ? 'SELECT tenant FROM api_demo_entornos' : vacio;
     const f = (await c.query<{ tenant: string; motivo: string }>(
-      `WITH todos AS (${union}),
-            reales AS (
-              SELECT tenant FROM fhn_autorizaciones WHERE NOT starts_with(upper(btrim(cai)), 'DEMO00-NO-VALIDO-')
-              UNION SELECT tenant FROM fhn_documentos WHERE NOT starts_with(upper(btrim(coalesce(datos->>'cai', ''))), 'DEMO00-NO-VALIDO-'))
+      `WITH todos AS (${todos}), reales AS (${reales}), modos AS (${modos}), entornos AS (${entornos})
        SELECT t.tenant,
-              CASE WHEN (SELECT modo FROM api_tenants a WHERE a.tenant = t.tenant) = 'produccion' THEN 'produccion'
-                   WHEN t.tenant IN (SELECT tenant FROM reales) THEN 'cai_real'
+              CASE WHEN m.modo = 'produccion' THEN 'produccion'
+                   WHEN r.tenant IS NOT NULL THEN 'cai_real'
                    ELSE 'ajeno' END AS motivo
          FROM todos t
-        WHERE t.tenant IN (SELECT tenant FROM reales)
-           OR t.tenant NOT IN (SELECT e.tenant FROM api_demo_entornos e)
-           OR (SELECT modo FROM api_tenants a WHERE a.tenant = t.tenant) IS DISTINCT FROM 'prueba'
+         LEFT JOIN modos m USING (tenant)
+         LEFT JOIN reales r USING (tenant)
+         LEFT JOIN entornos e USING (tenant)
+        WHERE r.tenant IS NOT NULL OR e.tenant IS NULL OR m.modo IS DISTINCT FROM 'prueba'
         ORDER BY t.tenant LIMIT 5`,
     )).rows;
-    await c.query('ROLLBACK');
     return f.map(({ tenant, motivo }) =>
       motivo === 'produccion' ? `el tenant «${tenant}» es de producción`
         : motivo === 'cai_real' ? `el tenant «${tenant}» tiene un CAI real`
           : `el tenant «${tenant}» no es un entorno de la demostración`);
-  } catch (e) {
-    await c.query('ROLLBACK').catch(() => undefined);
-    throw e;
   } finally {
-    c.release();
+    const error = await c.query('ROLLBACK').then(() => undefined, () => true);
+    c.release(error);
   }
 }
 

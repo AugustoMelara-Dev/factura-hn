@@ -101,7 +101,7 @@ export const SOLUCIONES: Readonly<Record<string, string>> = {
   LINEA_PRECIO: "Pasa el precio como texto con punto decimal (p. ej. '89.50'), hasta 4 decimales y sin símbolo de moneda.",
   LINEA_DESCUENTO: "Pasa el descuento como monto (no porcentaje) con punto decimal (p. ej. '5.00'), sin superar el importe de la línea.",
   LINEA_ISV: "Usa 'ISV15', 'ISV18', 'GRAVADO0' o 'EXENTO', u omite el campo (ISV15).",
-  MONTO_FUERA_DE_RANGO: 'Revisa la cantidad y el precio de las líneas (y el tipo de cambio, en moneda extranjera): el total no puede pasar de L 9,999,999,999,999.99. Suele ser un error de digitación (un precio en centavos, o la cantidad y el precio intercambiados).',
+  MONTO_FUERA_DE_RANGO: 'Revisa la cantidad, el precio y el descuento de las líneas (y el tipo de cambio, en moneda extranjera). El SDK debe poder guardar e imprimir los valores sin pérdida; el total y los descuentos no pueden pasar de 9,999,999,999,999.99.',
   MONEDA: "Usa `moneda: 'HNL'` (lempiras, por defecto) o `'USD'` (dólares, con `tipoCambio`), en mayúsculas.",
   PRECIOS_INCLUYEN_ISV_FORMATO:
     "Pon `preciosIncluyenISV: true` o `false` (booleano, sin comillas), u omítelo (false). Si el valor viene de un formulario o de una variable de entorno, conviértelo antes: `valor === 'true'`.",

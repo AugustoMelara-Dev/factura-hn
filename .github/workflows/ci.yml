@@ -90,7 +90,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
         env:
           POSTGRES_DB: factura_hn_pruebas
           # Solo en el contenedor efímero del CI.
@@ -119,6 +119,8 @@ jobs:
       - run: pnpm build
       - name: Pruebas con Postgres (RLS, concurrencia, idempotencia, bitácora)
         run: pnpm test:pg
+      - name: Catálogo de seguridad (sin casos omitidos)
+        run: pnpm calidad:owasp
       - name: Humo de la API desde dist (llave del demo, emisión y PDF)
         run: node scripts/humo.mjs api
       # Versión corta (menos de 2 minutos entre las dos). La larga corre en nocturno.yml.
@@ -136,6 +138,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Validar Compose de demo y negocio sin credenciales reales
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.yml config --format json |
+            jq -e '.services.api.environment.FHN_DEMO == "1" and (.services.db.ports | length == 0)' >/dev/null
+          negocio=(docker compose --env-file /dev/null -f docker-compose.yml -f docker-compose.negocio.yml)
+          export POSTGRES_PASSWORD=ficticia
+          export FHN_API_PASSWORD=ficticia
+          export DATABASE_URL=postgres://fhn_api:ficticia@db/factura_hn
+          export FHN_MIGRAR_URL=postgres://postgres:ficticia@db/factura_hn
+          export FHN_CLAVE_CIFRADO="$(openssl rand -base64 32)"
+          "${negocio[@]}" --profile operador config --format json |
+            jq -e '.name == "factura-hn-negocio" and .services.api.environment.FHN_DEMO == "0" and
+              .services.api.environment.FHN_MIGRAR_AL_ARRANCAR == "0" and
+              .services.api.environment.FHN_MIGRAR_URL == "" and
+              .services.operador.environment.FHN_MIGRAR_URL == env.FHN_MIGRAR_URL and
+              .services.operador.command == ["migrar", "--preparar-local"] and
+              .services.db.environment.POSTGRES_HOST_AUTH_METHOD == "scram-sha-256" and
+              .services.db.environment.FHN_API_PASSWORD == env.FHN_API_PASSWORD and
+              (.services.api.environment | has("FHN_API_PASSWORD") | not) and
+              (.services.db.ports | length == 0)' >/dev/null
+          env -u FHN_MIGRAR_URL "${negocio[@]}" config --quiet
+          for variable in POSTGRES_PASSWORD FHN_API_PASSWORD DATABASE_URL FHN_CLAVE_CIFRADO; do
+            if env -u "$variable" "${negocio[@]}" config --quiet >/dev/null 2>&1; then
+              echo "::error::Compose del negocio aceptó una configuración sin $variable."
+              exit 1
+            fi
+          done
       - name: docker compose up y /salud
         run: |
           docker compose up -d --build --wait
@@ -178,9 +207,13 @@ jobs:
         run: docker compose up -d --build --wait
       - name: Llave de caja del demo
         run: |
-          LLAVE=$(docker compose exec -T api factura-hn-api demo llave --solo-llave)
-          echo "::add-mask::$LLAVE"
-          echo "FHN_LLAVE=$LLAVE" >> "$GITHUB_ENV"
+          LLAVE=$(docker compose exec -T api factura-hn-api demo llave --solo-llave 2>/dev/null)
+          if [[ ! "$LLAVE" =~ ^fhn_test_[0-9a-f]{12}_[A-Za-z0-9_-]{43}$ ]]; then
+            echo "::error::La consola de la demo no devolvió una llave de prueba válida."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$LLAVE"
+          printf 'FHN_LLAVE=%s\n' "$LLAVE" >> "$GITHUB_ENV"
       - name: 'Bruno: primera factura (sesión, emitir y PDF)'
         # El entorno demo lee la llave de FHN_LLAVE (definida arriba): no pasa por la línea de órdenes.
         run: pnpm --filter @factura-hn/colecciones bruno
@@ -198,6 +231,6 @@ jobs:
           .venv-python/bin/python clientes/python/generar.py
           .venv-python/bin/python -m pytest clientes/python -v
       - if: failure()
-        run: docker compose logs api
+        run: docker compose ps --all
       - if: always()
         run: docker compose down -v

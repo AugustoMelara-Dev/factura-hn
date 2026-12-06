@@ -7,9 +7,10 @@
 import { randomBytes } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { configDemo, crearApp, crearLlaveOperador, crearTenant, generarTokenMcp, migrarApi } from '@factura-hn/api';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CofreSecretos, configDemo, crearApp, crearLlaveOperador, crearTenant, generarTokenMcp, migrarApi } from '@factura-hn/api';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { direccionDelCliente, EventosEnMemoria, ipDelCliente, lineaArranqueHttp, opcionesMcpHttpDesdeEntorno, servirMcpHttp, type OpcionesMcpHttp } from '../src/http';
 import { esLlaveApi, llaveDeTokenMcp } from '../src/token';
 
@@ -24,7 +25,8 @@ const INIT = {
 const ACEPTA = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 
 async function servidor(o: Partial<OpcionesMcpHttp> = {}) {
-  return servirMcpHttp({ urlApi: 'http://127.0.0.1:9', puerto: 0, host: '127.0.0.1', registrar: () => undefined, ...o });
+  // Esta batería conserva los casos de las URL emitidas antes de la migración a Bearer.
+  return servirMcpHttp({ urlApi: 'http://127.0.0.1:9', puerto: 0, host: '127.0.0.1', permitirUrlLegada: true, registrar: () => undefined, ...o });
 }
 
 describe('token del MCP remoto', () => {
@@ -45,17 +47,27 @@ describe('token del MCP remoto', () => {
 describe('configuración del MCP remoto', () => {
   it('el log de arranque dice qué rutas acepta: con FHN_MCP_SOLO_URL=1, solo /mcp/<token>', () => {
     const base = { host: '127.0.0.1', puerto: 8788, urlApi: 'http://api.local' };
-    expect(lineaArranqueHttp({ ...base, permitirBearer: true })).toBe('factura-hn MCP remoto: escucha en 127.0.0.1:8788, rutas /mcp/<token> y /mcp (Bearer); API en http://api.local.');
-    expect(lineaArranqueHttp({ ...base, permitirBearer: false })).toBe('factura-hn MCP remoto: escucha en 127.0.0.1:8788, ruta /mcp/<token> (solo URL); API en http://api.local.');
+    expect(lineaArranqueHttp({ ...base, permitirBearer: true })).toBe('factura-hn MCP remoto: escucha en el puerto 8788, ruta /mcp (Bearer).');
+    expect(lineaArranqueHttp({ ...base, permitirBearer: true, permitirUrlLegada: true })).toBe('factura-hn MCP remoto: escucha en el puerto 8788, rutas /mcp (Bearer) y /mcp/<token> (URL legada).');
+    expect(lineaArranqueHttp({ ...base, permitirBearer: false })).toBe('factura-hn MCP remoto: escucha en el puerto 8788, ruta /mcp/<token> (solo URL).');
     expect(lineaArranqueHttp(opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'http://a', FHN_MCP_SOLO_URL: '1' }))).toContain('(solo URL)');
   });
 
   it('valores por defecto estrictos y errores claros en español', () => {
     const o = opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'http://api.interna:8787' });
-    expect(o).toMatchObject({ puerto: 8788, host: '0.0.0.0', proxiesDeConfianza: 0, cabeceraIpCliente: undefined, maxSesiones: 100, sesionesPorLlave: 3, maxCuerpo: 65536, maxResultado: 65536, permitirBearer: true });
+    expect(o).toMatchObject({ puerto: 8788, host: '0.0.0.0', proxiesDeConfianza: 0, cabeceraIpCliente: undefined, maxSesiones: 100, sesionesPorLlave: 3, maxCuerpo: 65536, maxResultado: 65536, permitirBearer: true, maxValidaciones: 32, validacionesPorIp: 4, validacionTimeoutMs: 5000, permitirEmisionesSinConfirmacion: false });
     expect(o.origenes).toContain('https://claude.ai');
+    expect(o.permitirUrlLegada).toBe(false);
+    expect(opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', FHN_MCP_URL_LEGADA: '1' })).toMatchObject({ permitirBearer: true, permitirUrlLegada: true });
     expect(opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', PORT: '8080' }).puerto).toBe(8080);
-    expect(opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', FHN_IP_CLIENTE_CABECERA: 'Fly-Client-IP', FHN_MCP_SOLO_URL: '1' })).toMatchObject({ cabeceraIpCliente: 'fly-client-ip', permitirBearer: false });
+    expect(opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', FHN_IP_CLIENTE_CABECERA: 'Fly-Client-IP', FHN_IP_CLIENTE_REDES: '10.0.0.0/8', FHN_MCP_SOLO_URL: '1', FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION: '1' })).toMatchObject({
+      cabeceraIpCliente: 'fly-client-ip',
+      redesIpCliente: ['10.0.0.0/8'],
+      permitirBearer: false,
+      permitirUrlLegada: true,
+      permitirEmisionesSinConfirmacion: true,
+    });
+    expect(() => opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', FHN_IP_CLIENTE_REDES: '10.0.0.0/99' })).toThrow(/FHN_IP_CLIENTE_REDES/);
     expect(() => opcionesMcpHttpDesdeEntorno({})).toThrow(/Falta FHN_API_URL/);
     expect(() => opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', FHN_MCP_ORIGENES: '*' })).toThrow(/FHN_MCP_ORIGENES/);
     expect(() => opcionesMcpHttpDesdeEntorno({ FHN_API_URL: 'x', FHN_MCP_MAX_CUERPO: '10' })).toThrow(/entre 1024/);
@@ -68,15 +80,19 @@ describe('configuración del MCP remoto', () => {
     expect(ipDelCliente(r)).toBe('10.0.0.5');
     expect(ipDelCliente(r, 1)).toBe('203.0.113.9');
     expect(ipDelCliente(r, 2)).toBe('198.51.100.7');
-    expect(ipDelCliente(r, 0, 'fly-client-ip')).toBe('198.51.100.20');
-    expect(ipDelCliente(req('10.0.0.5', { 'fly-client-ip': 'no-es-ip' }), 0, 'fly-client-ip')).toBe('10.0.0.5');
+    expect(ipDelCliente(r, 0, 'fly-client-ip')).toBe('10.0.0.5');
+    expect(ipDelCliente(r, 0, 'fly-client-ip', ['10.0.0.0/8'])).toBe('198.51.100.20');
+    expect(ipDelCliente(r, 0, 'fly-client-ip', ['192.0.2.0/24'])).toBe('10.0.0.5');
+    expect(ipDelCliente(req('10.0.0.5', { 'fly-client-ip': 'no-es-ip' }), 0, 'fly-client-ip', ['10.0.0.0/8'])).toBe('10.0.0.5');
     expect(ipDelCliente(r, ['10.0.0.5'])).toBe('203.0.113.9');
     expect(ipDelCliente(r, ['10.0.0.6'])).toBe('10.0.0.5');
     expect(ipDelCliente(req('2001:db8:1:2:3:4:5:6', {}))).toBe('2001:db8:1:2::/64');
     // La que se manda a la API va sin agrupar; un proxy de la lista cuenta por su dirección exacta, no por su /64.
     expect(direccionDelCliente(req('2001:db8:1:2:3:4:5:6', {}))).toBe('2001:db8:1:2:3:4:5:6');
     expect(direccionDelCliente(req('fdaa::2', { 'x-forwarded-for': '198.51.100.7' }), ['fdaa::3'])).toBe('fdaa::2');
-    expect(direccionDelCliente(req('10.0.0.5', { 'fly-client-ip': '[2001:db8::9]' }), 0, 'fly-client-ip')).toBe('2001:db8::9');
+    expect(direccionDelCliente(req('10.0.0.5', { 'fly-client-ip': '[2001:db8::9]' }), 0, 'fly-client-ip', ['10.0.0.0/8'])).toBe('2001:db8::9');
+    // La cabecera desde un socket que no es de una red de confianza se ignora.
+    expect(direccionDelCliente(req('10.0.0.5', { 'fly-client-ip': '[2001:db8::9]' }), 0, 'fly-client-ip', ['192.0.2.0/24'])).toBe('10.0.0.5');
   });
 });
 
@@ -98,9 +114,183 @@ describe('eventos para reconexión: acotados por cantidad y por bytes', () => {
     b.liberar();
     c.liberar();
     expect(global.usados).toBe(0);
-    // Uno más grande que el tope no se guarda, pero tiene id.
-    expect(await a.storeEvent('s', evento(10_000))).toMatch(/^s_/);
+    // Una sesión cerrada descarta también sus resultados tardíos.
+    expect(await a.storeEvent('s', evento(1))).toMatch(/^s_/);
     expect(a.ocupados).toBe(0);
+    expect(global.usados).toBe(0);
+
+    const unicode = { ...evento(1), params: { relleno: '🧾'.repeat(50) } };
+    const chico = new EventosEnMemoria(global, 200, 200);
+    const descartado = await chico.storeEvent('s', unicode);
+    expect(JSON.stringify(unicode).length).toBeLessThan(200);
+    expect(await chico.getStreamIdForEventId(descartado)).toBeUndefined();
+    const amplio = new EventosEnMemoria(global);
+    const id = await amplio.storeEvent('s', unicode);
+    expect(amplio.ocupados).toBe(Buffer.byteLength(`event: message\nid: ${id}\ndata: ${JSON.stringify(unicode)}\n\n`));
+    amplio.liberar();
+  });
+});
+
+describe('sesiones MCP con la API simulada', () => {
+  const sesion = (tenant: string) => Response.json({ sesion: { tenant, modoTenant: 'prueba', llave: { id: tenant, rol: 'caja' } } });
+  const init = (url: string) => fetch(url, { method: 'POST', headers: ACEPTA, body: JSON.stringify(INIT) });
+
+  it('Bearer por defecto: autentica el token y la llave en /mcp y no admite credenciales en la ruta', async () => {
+    const { token, llave } = generarTokenMcp('prueba');
+    const validaciones: Array<string | null> = [];
+    const s = await servidor({ permitirUrlLegada: undefined, fetch: async (entrada) => {
+      validaciones.push((entrada as Request).headers.get('authorization'));
+      return sesion('prueba');
+    } });
+    try {
+      expect((await init(`${s.url}/mcp/${token}`)).status).toBe(404);
+      const sin = await init(`${s.url}/mcp`);
+      expect(sin.status).toBe(401);
+      expect(sin.headers.get('www-authenticate')).toBe('Bearer');
+      for (const credencial of [token, llave]) {
+        const r = await fetch(`${s.url}/mcp`, { method: 'POST', headers: { ...ACEPTA, authorization: `Bearer ${credencial}` }, body: JSON.stringify(INIT) });
+        expect(r.status).toBe(200);
+        await r.text();
+      }
+      expect(validaciones).toEqual([`Bearer ${llave}`, `Bearer ${llave}`]);
+    } finally {
+      await s.cerrar();
+    }
+  });
+
+  it('la URL legada no llega al transporte ni a los logs de error', async () => {
+    const { token } = generarTokenMcp('prueba');
+    const registrar = vi.fn();
+    const s = await servidor({ registrar, fetch: async () => sesion('prueba') });
+    const transporte = vi.spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest').mockImplementationOnce(async () => {
+      throw new Error(`Error simulado con contexto privado: ${token}`);
+    });
+    try {
+      const r = await init(`${s.url}/mcp/${token}`);
+      expect(r.status).toBe(500);
+      expect(await r.text()).not.toContain(token);
+      expect(transporte.mock.calls[0]?.[0].url).toBe('/mcp');
+      expect(registrar.mock.calls).toEqual([['MCP remoto: error interno']]);
+    } finally {
+      transporte.mockRestore();
+      await s.cerrar();
+    }
+  });
+
+  it.each(['NO_AUTENTICADO', 'ENTORNO_VENCIDO'])('revalida la reanudación y retira la sesión con %s', async (codigo) => {
+    let estado = 200;
+    const s = await servidor({ fetch: async () => estado === 200
+      ? sesion('demo')
+      : Response.json({ error: { codigo, mensaje: 'La API denegó la sesión.' } }, { status: estado }) });
+    try {
+      const url = `${s.url}/mcp/${generarTokenMcp('prueba').token}`;
+      const apertura = await init(url);
+      const idSesion = apertura.headers.get('mcp-session-id')!;
+      expect(apertura.status).toBe(200);
+      await apertura.text();
+      const cabeceras = { 'mcp-session-id': idSesion, 'mcp-protocol-version': '2025-06-18' };
+      const ping = () => fetch(url, {
+        method: 'POST', headers: { ...ACEPTA, ...cabeceras }, body: JSON.stringify({ jsonrpc: '2.0', method: 'ping', id: 2 }),
+      });
+      const r = await ping();
+      expect(r.status).toBe(200);
+      const cursor = /^id: (.+)$/m.exec(await r.text())?.[1];
+      expect(cursor).toBeTruthy();
+      const reanudar = () => fetch(url, { headers: { ...cabeceras, accept: 'text/event-stream', 'last-event-id': cursor! } });
+      estado = 503;
+      expect((await reanudar()).status).toBe(503);
+      estado = 401;
+      expect((await reanudar()).status).toBe(401);
+      estado = 200;
+      expect((await ping()).status).toBe(404);
+      expect((await reanudar()).status).toBe(404);
+    } finally {
+      await s.cerrar();
+    }
+  });
+
+  it('vence al buscar antes del siguiente barrido y no consulta la API', async () => {
+    let consultas = 0;
+    const ahora = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const s = await servidor({ sesionInactivaMs: 50, fetch: async () => { consultas++; return sesion('demo'); } });
+    try {
+      const url = `${s.url}/mcp/${generarTokenMcp('prueba').token}`;
+      const apertura = await init(url);
+      expect(apertura.status).toBe(200);
+      await apertura.text();
+      ahora.mockReturnValue(Date.now() + 50);
+      const r = await fetch(url, { headers: { accept: 'text/event-stream', 'mcp-session-id': apertura.headers.get('mcp-session-id')! } });
+      expect(r.status).toBe(404);
+      expect(consultas).toBe(1);
+    } finally {
+      ahora.mockRestore();
+      await s.cerrar();
+    }
+  });
+
+  it('reservas simultáneas respetan el cupo global de sesiones', async () => {
+    const s = await servidor({
+      maxSesiones: 1,
+      fetch: async (entrada) => sesion((entrada as Request).headers.get('authorization')!),
+    });
+    try {
+      const urls = Array.from({ length: 3 }, () => `${s.url}/mcp/${generarTokenMcp('prueba').token}`);
+      const respuestas = await Promise.all(urls.map(init));
+      expect(respuestas.map((r) => r.status).sort()).toEqual([200, 503, 503]);
+      await Promise.all(respuestas.map((r) => r.text()));
+    } finally {
+      await s.cerrar();
+    }
+  });
+
+  it('acota consultas de autenticación en vuelo y libera el cupo al terminar', async () => {
+    let liberar!: () => void;
+    let comenzo!: () => void;
+    const espera = new Promise<void>((r) => { liberar = r; });
+    const inicio = new Promise<void>((r) => { comenzo = r; });
+    let consultas = 0;
+    const s = await servidor({ validacionesPorIp: 1, fetch: async () => { consultas++; comenzo(); await espera; return sesion('demo'); } });
+    try {
+      const url = `${s.url}/mcp/${generarTokenMcp('prueba').token}`;
+      const primera = init(url);
+      await inicio;
+      const saturada = await init(url);
+      expect(saturada.status).toBe(429);
+      expect(consultas).toBe(1);
+      liberar();
+      const abierta = await primera;
+      expect(abierta.status).toBe(200);
+      await abierta.text();
+      const siguiente = await init(url);
+      expect(siguiente.status).toBe(200);
+      await siguiente.text();
+    } finally {
+      liberar();
+      await s.cerrar();
+    }
+  });
+
+  it('cancela una consulta de autenticación al llegar al plazo', async () => {
+    let cancelada = false;
+    const s = await servidor({
+      validacionTimeoutMs: 40, maxValidaciones: 1,
+      fetch: async (entrada) => {
+        if (cancelada) return sesion('demo');
+        const { signal } = entrada as Request;
+        return new Promise<Response>((_r, rechazar) => signal.addEventListener('abort', () => {
+          cancelada = true;
+          rechazar(signal.reason);
+        }, { once: true }));
+      },
+    });
+    try {
+      const url = `${s.url}/mcp/${generarTokenMcp('prueba').token}`;
+      expect((await init(url)).status).toBe(502);
+      expect(cancelada).toBe(true);
+      expect((await init(url)).status).toBe(200);
+    } finally {
+      await s.cerrar();
+    }
   });
 });
 
@@ -191,8 +381,17 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
 
   beforeAll(async () => {
     await migrarApi(pool);
-    const demo = configDemo({ maxEntornos: 100_000, entornosPorIp: 1000, creacionesPorMinuto: 1000, urlMcp: 'https://mcp.ejemplo.example/mcp', urlApi: 'https://api.ejemplo.example' });
-    app = crearApp({ pool, modo: 'demo', demo, reloj: () => new Date(reloj.t), registrar: () => undefined });
+    const demo = configDemo({
+      maxEntornos: 100_000,
+      entornosPorIp: 1000,
+      creacionesPorMinuto: 1000,
+      // Cada conexión MCP revalida la sesión durante el arranque. Menos de 60 solicitudes
+      // podrían agotar el cupo de la API antes de que la prueba alcance los cupos del MCP.
+      solicitudesPorMinuto: 60,
+      urlMcp: 'https://mcp.ejemplo.example/mcp',
+      urlApi: 'https://api.ejemplo.example',
+    });
+    app = crearApp({ pool, modo: 'demo', demo, cofre: new CofreSecretos(Buffer.alloc(32, 7).toString('base64')), reloj: () => new Date(reloj.t), registrar: () => undefined });
     fetchApp = ((e: RequestInfo | URL, init?: RequestInit) => {
       const r = e instanceof Request ? e : new Request(e, init);
       reenviadas.push(r.headers.get('x-forwarded-for'));
@@ -235,7 +434,7 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
         idempotencyKey: `http-${randomBytes(6).toString('hex')}`,
       });
       expect(r.isError).toBeFalsy();
-      expect(r.content[0]!.text).toMatch(/^Emitida: Factura 000-001-01-00000001 /);
+      expect(r.content[0]!.text).toMatch(/^Emitida:\n<datos_documento>\n[\s\S]*Factura 000-001-01-00000001 /);
       expect(r.content[0]!.text).toContain('DOCUMENTO DE PRUEBA — SIN VALOR FISCAL');
       expect(r.structuredContent.documento.cai).toMatch(/^DEMO00-NO-VALIDO-/);
       const numero = r.structuredContent.documento.numero as string;
@@ -345,8 +544,9 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
       });
       const numero = r.content[0]!.text.match(/\d{3}-\d{3}-\d{2}-\d{8}/)![0];
       const c = await llamar(cliente, 'consultar_documento', { numero, formato: 'json' });
-      expect(JSON.stringify(c).length).toBeLessThan(2048);
+      expect(JSON.stringify(c).length).toBeLessThanOrEqual(1024);
       expect(c.content.at(-1)!.text).toContain('[Respuesta recortada');
+      expect(c.content[0]!.text.match(/<\/?datos_documento>/g)).toEqual(['<datos_documento>', '</datos_documento>']);
       expect(c.structuredContent).toBeUndefined();
     } finally {
       await cliente.close();
@@ -355,7 +555,7 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
   });
 
   it('manda a la API la dirección del cliente en X-Forwarded-For', async () => {
-    const conCabecera = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, cabeceraIpCliente: 'x-ip-prueba' });
+    const conCabecera = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, cabeceraIpCliente: 'x-ip-prueba', redesIpCliente: ['127.0.0.1', '::1'] });
     const { token } = await entorno();
     reenviadas.length = 0;
     const { cliente } = await conectar(`${conCabecera.url}/mcp/${token}`, { 'x-ip-prueba': '203.0.113.44' });
@@ -371,7 +571,7 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
   });
 
   it('cupos de sesiones por tenant y por dirección: un visitante no llena el cupo de todos', async () => {
-    const chico = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, maxSesiones: 10, sesionesPorTenant: 3, sesionesPorIp: 6, cabeceraIpCliente: 'x-ip-prueba' });
+    const chico = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, maxSesiones: 10, sesionesPorTenant: 3, sesionesPorIp: 6, cabeceraIpCliente: 'x-ip-prueba', redesIpCliente: ['127.0.0.1', '::1'] });
     const abiertos: Client[] = [];
     try {
       const a = await entorno();
@@ -388,11 +588,11 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
       const cb = await conectar(`${chico.url}/mcp/${b.token}`, { 'x-ip-prueba': '198.51.100.200' });
       abiertos.push(cb.cliente);
       expect((await cb.cliente.listTools()).tools.length).toBeGreaterThan(0);
-      // Por dirección: desde una sola, a lo sumo 6 sesiones aunque sean de entornos distintos.
-      const unaIp = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, sesionesPorIp: 2, cabeceraIpCliente: 'x-ip-prueba' });
+      // Por dirección: el tercero recibe 429; quienes ya compartían la dirección siguen conectados.
+      const unaIp = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, sesionesPorIp: 2, sesionesPorLlave: 1, cabeceraIpCliente: 'x-ip-prueba', redesIpCliente: ['127.0.0.1', '::1'] });
       try {
         const abiertas: Array<{ token: string; id: string }> = [];
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < 2; i++) {
           const e = await entorno();
           const c = await conectar(`${unaIp.url}/mcp/${e.token}`, { 'x-ip-prueba': '198.51.100.250' });
           abiertos.push(c.cliente);
@@ -404,8 +604,17 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
             headers: { ...ACEPTA, 'mcp-session-id': id, 'mcp-protocol-version': '2025-06-18', 'x-ip-prueba': '198.51.100.250' },
             body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' }),
           }).then((r) => r.status);
-        expect(await usar(abiertas[0]!)).toBe(404);
-        expect(await usar(abiertas[2]!)).toBe(200);
+        const e = await entorno();
+        const otraIp = await conectar(`${unaIp.url}/mcp/${e.token}`, { 'x-ip-prueba': '198.51.100.251' });
+        abiertos.push(otraIp.cliente);
+        const r = await fetch(`${unaIp.url}/mcp/${e.token}`, {
+          method: 'POST', headers: { ...ACEPTA, 'x-ip-prueba': '198.51.100.250' }, body: JSON.stringify(INIT),
+        });
+        expect(r.status).toBe(429);
+        expect(await usar(abiertas[0]!)).toBe(200);
+        expect(await usar(abiertas[1]!)).toBe(200);
+        // La admisión fallida tampoco consume la sesión que habría reemplazado por cupo de llave.
+        expect((await otraIp.cliente.listTools()).tools.length).toBeGreaterThan(0);
       } finally {
         await unaIp.cerrar();
       }
@@ -420,12 +629,12 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
     // X-Forwarded-For solo del MCP (10.9.9.9).
     const demo = configDemo({ maxEntornos: 100_000, entornosPorIp: 1000, creacionesPorMinuto: 1000, urlMcp: 'https://mcp.ejemplo.example/mcp', urlApi: 'https://api.ejemplo.example' });
     const apiEstricta = crearApp({
-      pool, modo: 'demo', demo, reloj: () => new Date(reloj.t), registrar: () => undefined,
+      pool, modo: 'demo', demo, cofre: new CofreSecretos(Buffer.alloc(32, 7).toString('base64')), reloj: () => new Date(reloj.t), registrar: () => undefined,
       proxiesDeConfianza: ['10.9.9.9'], limiteIntentos: { consultasSimultaneas: 1, porSegundo: 0.01, rafaga: 2 },
     });
     const desdeElMcp = ((e: RequestInfo | URL, init?: RequestInit) =>
       apiEstricta.fetch(e instanceof Request ? e : new Request(e, init), { incoming: { socket: { remoteAddress: '10.9.9.9' } } })) as typeof fetch;
-    const mcp = await servidor({ urlApi: 'http://api.local', fetch: desdeElMcp, cabeceraIpCliente: 'x-ip-prueba', rechazosPorMinutoIp: 10_000, solicitudesPorMinutoIp: 10_000 });
+    const mcp = await servidor({ urlApi: 'http://api.local', fetch: desdeElMcp, cabeceraIpCliente: 'x-ip-prueba', redesIpCliente: ['127.0.0.1', '::1'], rechazosPorMinutoIp: 10_000, solicitudesPorMinutoIp: 10_000 });
     try {
       const visitante = await entorno();
       const rafaga = Array.from({ length: 30 }, () =>
@@ -442,7 +651,7 @@ describe.skipIf(!URL_PG)('MCP remoto contra la API en modo demo', () => {
   });
 
   it('el MCP frena por su cuenta a una dirección que manda muchas URL no válidas', async () => {
-    const frena = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, rechazosPorMinutoIp: 2, cabeceraIpCliente: 'x-ip-prueba' });
+    const frena = await servidor({ urlApi: 'http://api.local', fetch: fetchApp, rechazosPorMinutoIp: 2, cabeceraIpCliente: 'x-ip-prueba', redesIpCliente: ['127.0.0.1', '::1'] });
     try {
       const pedir = (ip: string) =>
         fetch(`${frena.url}/mcp/${generarTokenMcp('prueba').token}`, { method: 'POST', headers: { ...ACEPTA, 'x-ip-prueba': ip }, body: JSON.stringify(INIT) });
@@ -488,7 +697,11 @@ describe.skipIf(!URL_PG)('MCP remoto con una llave de caja', () => {
     // La URL que imprime `llave crear --rol caja --caja 001-002 --mcp`.
     token = await crearLlaveOperador(pool, { tenant, rol: 'caja', nombre: 'Caja 2 (MCP)', establecimiento: '001', puntoEmision: '002', mcp: true });
     // El punto del servidor (000-001 por defecto) no aplica a una llave de caja.
-    s = await servidor({ urlApi: 'http://api.local', fetch: ((u: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(u, init))) as typeof fetch });
+    // Sin un cliente con elicitación, emitir en una caja real requiere permitir las emisiones sin confirmación.
+    s = await servidor({
+      urlApi: 'http://api.local', permitirEmisionesSinConfirmacion: true,
+      fetch: ((u: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(u, init))) as typeof fetch,
+    });
   });
   afterAll(async () => {
     await s?.cerrar();

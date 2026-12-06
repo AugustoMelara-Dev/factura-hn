@@ -101,6 +101,38 @@ describe('DOCUMENTO_CON_NOTAS: un original con notas vigentes no se anula (Arts.
     expect((await anular(f.numero, { almacen, motivo: 'Error' })).estado).toBe('ANULADO');
     expect((await errorDe(anular(f.numero, { almacen, motivo: 'Otra vez' })))!.map((p) => p.codigo)).toEqual(['YA_ANULADO']);
   });
+
+  it('una nota con un débito dependiente se puede anular solo después del dependiente', async () => {
+    const f = await factura();
+    const lineas = [{ descripcion: 'Ajuste', cantidad: 1, precioUnitario: '10.00' }];
+    const nc = await nota(f, lineas);
+    const nd = await nota(nc, lineas, { tipoDocumento: '07' });
+    const posterior = await nota(nd, lineas, { tipoDocumento: '07' });
+    for (const [original, dependiente] of [[nc, nd], [nd, posterior]] as const) {
+      const errores = await errorDe(anular(original.numero, { almacen, motivo: 'Error' }));
+      expect(errores).toMatchObject([{ codigo: 'DOCUMENTO_CON_NOTAS', mensaje: expect.stringContaining(dependiente.numero) }]);
+    }
+    for (const doc of [posterior, nd, nc, f]) {
+      expect((await anular(doc.numero, { almacen, motivo: 'Error' })).estado).toBe('ANULADO');
+    }
+  });
+
+  it('corrige primero los débitos dependientes adelantados de una misma serie', async () => {
+    const f = await factura();
+    const reloj = () => new Date('2026-11-19T18:00:00Z');
+    const emitirDebitoAdelantado = (original: DocumentoFiscal) => emitir({
+      tipoDocumento: '07', emisor: EMISOR, cliente: CLIENTE, motivo: 'Flete',
+      referencia: { cai: original.cai, numero: original.numero, fecha: original.fechaEmision },
+      lineas: [{ descripcion: 'Ajuste', cantidad: 1, precioUnitario: '10.00' }],
+    }, { almacen, ...caja, opciones: { reloj } });
+    const original = await emitirDebitoAdelantado(f);
+    const dependiente = await emitirDebitoAdelantado(original);
+    const anulados = await corregirFechaAdelantada(almacen, { identificador: '000-001-07', motivo: 'Reloj adelantado' });
+    expect(anulados.map((doc) => [doc.numero, doc.estado])).toEqual([
+      [dependiente.numero, 'ANULADO'],
+      [original.numero, 'ANULADO'],
+    ]);
+  });
 });
 
 describe('Art. 4 num. 32: tope de la nota de crédito por tasa', () => {

@@ -67,10 +67,9 @@ rechaza (400 `CUERPO_NO_UTF8`). Si algo falla, el error trae `solucion` y `docum
 
 ## Levantarla en tu máquina
 
-Al primer arranque se crean dos tenants:
+El Compose de demostración crea dos tenants al primer arranque. Usa solo datos de prueba en ese proyecto y volumen. Para facturar en un negocio, sigue [Poner en marcha un negocio](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/autoalojamiento.md#poner-en-marcha-un-negocio): el proyecto del negocio usa su propio volumen y no crea el tenant `demo`.
 
-- `local`: el de tu negocio, vacío. Con su llave admin registra el emisor (`POST /v1/emisores`) y el CAI de tu
-  resolución (`POST /v1/autorizaciones`), y crea las llaves de caja (`POST /v1/llaves`).
+- `local`: vacío. En la instalación separada del negocio, su llave admin permite registrar el emisor (`POST /v1/emisores`), el CAI de la resolución (`POST /v1/autorizaciones`) y las llaves de caja (`POST /v1/llaves`).
 - `demo` (por `FHN_DEMO=1`): emisor «NEGOCIO DE DEMOSTRACIÓN» y **CAI ficticio** (`DEMO00-NO-VALIDO-…`), sin
   validez fiscal, con una llave de caja 000-001 lista para probar. Pon `FHN_DEMO: "0"` para no crearlo.
 
@@ -81,8 +80,10 @@ destacado; en los arranques siguientes el log recuerda cómo crear otra. Si perd
 anteriores siguen activas hasta que las revoques):
 
 ```sh
-docker compose exec api factura-hn-api llave crear local --rol admin --nombre Administración   # la del negocio
-docker compose exec api factura-hn-api demo llave                                              # caja del demo
+# Negocio ya preparado: solo el operador recibe la credencial del dueño.
+docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador llave crear local --rol admin --nombre Administración
+# Proyecto de demostración: otra llave de caja.
+docker compose exec api factura-hn-api demo llave
 ```
 
 Con `docker-compose.dev.yml` agrega `-f docker-compose.yml -f docker-compose.dev.yml` después de `docker compose`.
@@ -99,8 +100,7 @@ createdb factura_hn                                   # o la base que quieras, v
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/factura_hn FHN_MODO=local FHN_DEMO=1   FHN_HOST=127.0.0.1 PUERTO=8787 node packages/api/dist/servidor.js
 ```
 
-Así la API corre como dueño de las tablas (lo avisa el log); para un negocio, define además `FHN_MIGRAR_URL` con el
-dueño y deja en `DATABASE_URL` un rol LOGIN propio de la API (ver [autoalojamiento](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/autoalojamiento.md#poner-en-marcha-un-negocio)).
+Así la API de prueba corre como dueño de las tablas (lo avisa el log). Para un negocio, ejecuta `migrar --preparar-local` con la credencial del dueño en `FHN_MIGRAR_URL`. Arranca el servidor sin esa credencial, con `FHN_MIGRAR_AL_ARRANCAR=0` y el login restringido en `DATABASE_URL` (ver [autoalojamiento](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/autoalojamiento.md#poner-en-marcha-un-negocio)).
 La consola del operador es `node packages/api/dist/cli.js <comando>` (p. ej. `node packages/api/dist/cli.js demo llave`),
 con las mismas variables. Por defecto escucha en todas las interfaces (`FHN_HOST=0.0.0.0`, para un contenedor): en tu
 equipo, `127.0.0.1`. El puerto es `PUERTO`; `FHN_PUERTO` es solo el que publica Docker Compose.
@@ -183,15 +183,16 @@ verificación de la firma de los webhooks (ver «Webhooks»).
 | Variable | Por defecto | |
 |---|---|---|
 | `DATABASE_URL` | (obligatoria) | Conexión con la que corre la API (Postgres ≥ 13). Con `FHN_MIGRAR_URL`, un rol LOGIN que no es dueño de las tablas: si no existe, la migración lo crea (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT`, sin contraseña) y le concede el rol de la aplicación |
-| `FHN_MIGRAR_URL` | — | Conexión del dueño de las tablas: migra y prepara el modo local al arrancar, y la usa la consola. Sin ella, la API usa `DATABASE_URL` para todo, corre como dueño de las tablas y lo avisa en el log |
-| `FHN_MIGRAR_AL_ARRANCAR` | `1` | `0`: la API no migra al arrancar ni necesita al dueño de las tablas; exige el esquema al día y que `DATABASE_URL` no sea dueño, superusuario ni `BYPASSRLS`. La migración corre aparte (`factura-hn-api migrar`). No sirve en modo local |
+| `FHN_MIGRAR_URL` | — | Conexión del dueño de las tablas para migrar y operar la consola. Si la API migra al arrancar y no se define, usa `DATABASE_URL` como dueño y lo avisa en el log |
+| `FHN_MIGRAR_AL_ARRANCAR` | `1` | `0`: la API exige el esquema al día y que `DATABASE_URL` no sea dueño, superusuario ni `BYPASSRLS`. La migración corre aparte (`factura-hn-api migrar`); en modo local, usa `migrar --preparar-local` antes de arrancar sin la credencial del dueño |
 | `FHN_MODO` | `local` | `local` (un negocio) o `alojado` (varios). Sin definir, la API avisa en el log que corre en modo local |
 | `FHN_RETENCION_DIAS` | `30` | Días que se guarda la respuesta completa de una clave de idempotencia y una entrega de webhook terminada (mínimo efectivo: 7) |
 | `FHN_ROL` | `fhn_app` | Rol sin BYPASSRLS con el que corre cada transacción |
-| `FHN_CLAVE_CIFRADO` | — | 32 bytes en base64 para cifrar los secretos de webhooks (AES-256-GCM). Obligatoria en `alojado` |
+| `FHN_CLAVE_CIFRADO` | — | 32 bytes en base64 para cifrar los secretos de webhooks (AES-256-GCM). Obligatoria fuera del modo local: sin ella la API no arranca. Al arrancar con el dueño de las tablas, recifra los secretos `plano:` que dejó una instalación local anterior |
 | `PUERTO` / `FHN_HOST` | `8787` / `0.0.0.0` | Puerto e interfaz donde escucha el proceso. `::` escucha en IPv6 e IPv4. Con Docker Compose, el puerto publicado en el equipo es `FHN_PUERTO` (8787 por defecto) |
 | `FHN_DEMO` | — | `1`: datos de demostración en modo local |
 | `FHN_PROXIES_DE_CONFIANZA` | `0` | Proxies delante de la API, para el límite de intentos: la lista de sus direcciones o rangos CIDR (`fdaa:0:1a2b::/48`), o su número (ver «Límites de solicitudes»; el número, solo si a la API se llega únicamente por el proxy) |
+| `FHN_IP_CLIENTE_REDES` | — | Redes (IP o CIDR) de los proxies cuyo `FHN_IP_CLIENTE_CABECERA` se cree. Sin ella, esa cabecera se ignora |
 | `FHN_CONSOLA` | `node packages/api/dist/cli.js` | Cómo se muestra la consola en los mensajes. La imagen de Docker la define como `docker compose exec api factura-hn-api` |
 | `FHN_MAX_DOCUMENTOS_REPORTE` | `50000` | Documentos como máximo en un libro de ventas o una exportación (ver «Reportes de período») |
 | `FHN_POOL` | `20` | Conexiones del pool de la API a Postgres (`DATABASE_URL`) |
@@ -203,7 +204,8 @@ Cómo se invoca la consola del operador depende de dónde corre la API:
 
 | Dónde | Cómo |
 |---|---|
-| Docker Compose (`docker-compose.yml`) | `docker compose exec api factura-hn-api <comando>` |
+| Docker Compose de demostración | `docker compose exec api factura-hn-api <comando>` |
+| Docker Compose de negocio | `docker compose -f docker-compose.yml -f docker-compose.negocio.yml run --rm operador <comando>` |
 | Tu propio servidor, con el repositorio compilado (`pnpm build`), desde su raíz | `node packages/api/dist/cli.js <comando>` |
 
 El paquete `@factura-hn/api` es privado: fuera de Docker, `factura-hn-api` no queda en el PATH. En esta guía
@@ -288,9 +290,9 @@ Cada tenant tiene un modo, `prueba` o `produccion`, que decide el operador al cr
   no le crea llaves. Las llaves viejas siguen entrando.
   Las autorizaciones ficticias que un tenant de producción ya tenía registradas no se tocan: siguen emitiendo
   con la leyenda de prueba.
-- **En modo local** los tenants son `local` (producción) y `demo` (prueba, con `FHN_DEMO=1`). Para pasar a
-  producción no se copia nada: se crea la llave admin de `local` (`llave crear local --rol admin`, una
-  `fhn_live_`), se registran el emisor y el CAI reales y el integrador cambia solo su llave.
+- **En modo local** el tenant `local` es de producción y `demo` es de prueba (`FHN_DEMO=1`). Si probaste con
+  Docker Compose, instala el proyecto separado del negocio según [la guía de autoalojamiento](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/autoalojamiento.md#poner-en-marcha-un-negocio)
+  antes de crear la llave `fhn_live_` y registrar el emisor y el CAI reales.
 
 ### Quién hizo cada operación
 
@@ -304,6 +306,8 @@ cada solicitud:
 
 Si llegan ambos y no coinciden: 400 `OPERADOR_CONFLICTO`. Con `"imprimirOperador": true` al emitir, el
 documento lleva «Atendido por: …». El operador no cambia la huella de idempotencia salvo que se imprima.
+En la bitácora de la API, `id` es un UUID. Usa el cursor `siguiente` solo en la misma bitácora y con el mismo
+tenant. Al actualizar desde cursores numéricos anteriores, vuelve a la primera página.
 
 | | `caja` | `admin` |
 |---|:-:|:-:|
@@ -314,8 +318,10 @@ documento lleva «Atendido por: …». El operador no cambia la huella de idempo
 | Exportación (Art. 53 num. 5), bitácora, llaves, webhooks | | ✅ |
 
 Una llave de caja siempre está atada a un establecimiento y punto de emisión: emite solo ahí (otro punto da
-403). Una llave admin puede emitir en cualquier punto. No se puede revocar la única llave admin activa (409).
-El esquema `Bearer` no distingue mayúsculas.
+403). Una nota de crédito o de débito (06 o 07) de una caja también debe referenciar un documento de su mismo
+punto; si referencia otro, da 403 `CAJA_REFERENCIA_OTRO_PUNTO`. Una llave admin puede emitir en cualquier punto
+y hacer notas entre puntos. No se puede revocar la única llave admin activa (409). El esquema `Bearer` no
+distingue mayúsculas.
 
 ## Recursos
 
@@ -324,7 +330,7 @@ El esquema `Bearer` no distingue mayúsculas.
 | `GET /salud`, `GET /openapi.json`, `GET /docs` | — | |
 | `GET /v1/sesion` | caja | Con qué llave hablas y qué falta para emitir (ver «Sesión») |
 | `POST /v1/emisores` · `GET /v1/emisores` · `GET/PATCH /v1/emisores/{id}` | admin · caja · caja/admin | Un emisor por tenant (el 409 trae su `id`); el RTN no cambia; los cambios afectan solo a documentos futuros |
-| `POST /v1/autorizaciones` · `GET /v1/autorizaciones` | admin · caja | CAI, rango y fecha límite (validados por el núcleo). El registro responde `{ autorizacion, advertencias }`: avisos que no lo impiden, como `AVISO_VIGENCIA_MAYOR_1_ANIO` (Art. 62) |
+| `POST /v1/autorizaciones` · `GET /v1/autorizaciones` | admin · caja | CAI, rango y fecha límite (validados por el núcleo). El registro responde `{ autorizacion, advertencias }`: avisos que no lo impiden, como `AVISO_VIGENCIA_MAYOR_1_ANIO` (Art. 62). La lista es paginada (`limite`/`cursor`) |
 | `GET /v1/autorizaciones/{cai}/estado` | caja | Vigencia, restantes y alertas (Arts. 59 y 62) |
 | `POST /v1/documentos` | caja | Factura, NC o ND. `Idempotency-Key` obligatoria. Responde `{ documento, enlaces: { pdf, html, txt } }` |
 | `GET /v1/documentos?desde&hasta[&identificador][&limite&cursor]` | caja | Paginada, por fecha de emisión y número |
@@ -335,8 +341,8 @@ El esquema `Bearer` no distingue mayúsculas.
 | `GET /v1/libro-ventas?desde&hasta&formato=json\|csv` | caja | Con llave de caja, solo su punto de emisión (ver «Reportes de período») |
 | `GET /v1/exportacion?desde&hasta&formato=jsonl\|csv\|txt` | admin | Art. 53 num. 5 |
 | `GET /v1/bitacora?origen=fiscal\|api[&limite&cursor]` | admin | Paginada, del evento más reciente al más antiguo. `fiscal` (por defecto): la del núcleo; `api`: llaves, emisor y webhooks |
-| `POST/GET /v1/llaves` · `DELETE /v1/llaves/{prefijo}` | admin | La llave completa se muestra solo al crearla |
-| `POST/GET /v1/webhooks` · `DELETE /v1/webhooks/{id}` | admin | El secreto se muestra solo al crearlo |
+| `POST/GET /v1/llaves` · `DELETE /v1/llaves/{prefijo}` | admin | La llave completa se muestra solo al crearla. Hasta 100 activas por tenant; la lista es paginada |
+| `POST/GET /v1/webhooks` · `DELETE /v1/webhooks/{id}` | admin | El secreto se muestra solo al crearlo. Hasta 20 activos y 100 en total por tenant; la lista es paginada |
 | `GET /v1/webhooks/{id}/entregas[?estado&limite&cursor]` | admin | Paginada, de la más reciente a la más antigua |
 | `POST /v1/webhooks/{id}/entregas/{entrega}/reenviar` | admin | 202. Vuelve a poner la entrega en la cola |
 | `POST /v1/webhooks/{id}/probar` | admin | 202. Encola un evento `webhook.prueba` |
@@ -401,15 +407,20 @@ estos límites para que un reporte grande no afecte al resto del servicio:
   30 s (un cliente lento que avanza no se corta) y la respuesta entera en 5 minutos (opción
   `duracionMaxReporteMs`); si no, se corta con error. Para períodos que tardan más, divídelos. El conteo, el
   tope y el encabezado de `txt` (`#factura-hn|v2|N`) salen de la misma lectura que las filas enviadas.
+- **Lecturas con llave de caja.** Una llave de caja ve solo su punto de emisión. `GET /v1/documentos` filtra
+  por la serie de la caja; un `identificador` de otro punto da 403 `CAJA_NO_AUTORIZADA` y
+  `GET /v1/documentos/{numero}` de otro punto da 404. `GET /v1/autorizaciones` y
+  `GET /v1/autorizaciones/{cai}/estado` también se limitan a su punto. Una llave de caja sin punto de emisión
+  (de antes de atar cada caja a su punto) recibe 403 `CAJA_SIN_PUNTO` en estas lecturas. Con llave admin, todas
+  las lecturas son de todo el tenant. **Cambio incompatible de la 0.5.0:** en la 0.4.0 y anteriores una caja
+  leía los documentos y las autorizaciones de todo el tenant. Un POS que consultaba ventas de otra caja debe
+  usar una llave admin para esas consultas o emitir desde la caja del punto.
 - **Libro de ventas con llave de caja.** Una llave de caja recibe el libro solo de su punto de emisión: todas sus
   series (facturas, notas), en el mismo orden y con las mismas filas que el libro del tenant filtrado a ese
   punto. El resumen, el tope, `excluidos` y la cabecera `Documentos-Prueba-Excluidos` cuentan solo ese punto, y el
   CSV se llama `libro-ventas_<establecimiento>-<punto>_<desde>_<hasta>.csv`. Una llave de caja sin punto de
-  emisión (de antes de atar cada caja a su punto) recibe 403 `CAJA_SIN_PUNTO`. Con llave admin, el libro es de
-  todo el tenant. La exportación para el SAR sigue siendo solo de admin. **No es un límite de
-  confidencialidad:** una llave de caja sigue leyendo los documentos de todo el tenant con `GET /v1/documentos`
-  y `GET /v1/documentos/{numero}`. El libro por punto sirve para el cierre de cada caja, no para ocultarle las
-  ventas de las demás.
+  emisión recibe 403 `CAJA_SIN_PUNTO`. Con llave admin, el libro es de todo el tenant. La exportación para el SAR
+  sigue siendo solo de admin.
 - **Bitácora de la exportación.** Cada exportación queda en la bitácora de la API (`accion: exportacion`) con
   el período, el formato y los documentos contados. Se registra antes de enviar la última parte: si no se puede
   registrar, la respuesta se corta con error. Una exportación cortada (cliente, plazo o error) queda con
@@ -417,8 +428,7 @@ estos límites para que un reporte grande no afecte al resto del servicio:
 
 ### Montos
 
-En la entrada, texto decimal (`"57.50"`, recomendado) o número. En la salida, número JSON en lempiras con a lo
-sumo 2 decimales. Se calcula en centavos enteros y se convierte con la representación decimal más corta, así que
+En la entrada, texto decimal (`"57.50"`, recomendado) o número. Los totales de la factura se devuelven como números JSON con a lo sumo dos decimales en la moneda de la factura. Una factura en USD conserva sus totales en USD; el libro de ventas expresa el equivalente en HNL. Las notas de crédito y débito se emiten en HNL. Se calcula en centavos enteros y se convierte con la representación decimal más corta, así que
 `Math.round(monto * 100)` da los centavos exactos. Sumar montos en coma flotante sí puede acumular error: pásalos
 antes a centavos.
 
@@ -503,6 +513,15 @@ Solo lee datos del tenant de la llave (RLS).
   `RateLimit-Policy: "llave";q=40;w=2` (la ráfaga, `q`, se recupera entera en `w` segundos) y
   `RateLimit: "llave";r=39;t=1` (`r` solicitudes que quedan y `t` segundos hasta recuperar la ráfaga completa).
   Van también en el 429 de la llave, pero no en los 429 `DEMASIADOS_INTENTOS` (otra cubeta, por dirección).
+- **Por tenant:** 200 solicitudes por segundo, ráfaga de 400, sumando todas las llaves del tenant (opción
+  `limiteTenantSolicitudes`). Un tenant no multiplica el límite creando llaves. Más allá, 429
+  `DEMASIADAS_SOLICITUDES` con `Retry-After`. Es por réplica, como el de la llave.
+- **PDF:** se guardan en una caché LRU de 256 entradas o 64 MiB, separada por tenant autenticado, número, formato y estado (un documento
+  anulado es otro PDF). Como máximo 2 PDFs se renderizan a la vez en el proceso; el tercero recibe 503
+  `PDF_SATURADO` con `Retry-After`. Un mismo PDF pedido muchas veces se renderiza una sola vez.
+- **Lista de documentos:** `GET /v1/documentos` tiene un cupo de 2 páginas a la vez por llave, 4 por tenant y un
+  cuarto del pool en el proceso; además, cada página se corta en `maxBytesPagina` (8 MiB por defecto). Más allá
+  del cupo, 429 `LIMITE_SOLICITUDES`.
 - **Documentos del mes:** el límite mensual del tenant (`tenant crear … --limite`) es 429 `LIMITE_MENSUAL` con
   `Retry-After` hasta el primer día del mes siguiente a las 00:00 de Honduras. El documento no se emite y el
   número no se consume.
@@ -553,8 +572,11 @@ llave. La repetición idempotente también los trae.
 
 **Idempotencia.** Reintentar con la misma clave y el mismo cuerpo devuelve el mismo documento con
 `Idempotency-Replayed: true`. Con otro cuerpo: 422 `IDEMPOTENCIA_CONFLICTO`. Si dos reintentos llegan a la
-vez, uno emite y el otro espera, se revierte y devuelve el mismo documento. Una solicitud rechazada (422) no
-guarda la clave: corregida, puede reintentarse con la misma. La respuesta repetida es la de la emisión: si el
+vez, uno emite y el otro espera; el segundo devuelve el mismo documento. Una solicitud rechazada (422) no
+guarda la clave: corregida, puede reintentarse con la misma. Con una llave de caja, la clave se acota a su
+punto de emisión: dos cajas pueden usar la misma clave sin recibir la factura de la otra. El admin tiene un
+ámbito para todo el tenant. Una caja solo puede recuperar una respuesta del ámbito antiguo o de admin si el
+documento guardado pertenece a su punto. La respuesta repetida es la de la emisión: si el
 documento se anuló después, consulta `GET /v1/documentos/{numero}` para ver su estado actual.
 
 Una clave de idempotencia **no caduca**: nunca vuelve a servir para emitir otro documento, por tarde que llegue
@@ -589,6 +611,12 @@ para que el mismo aviso no se repita; las pendientes no se tocan.
 El `id` de cada entrega es un UUID: va en la cabecera `X-FacturaHN-Entrega` y en el campo `id` del cuerpo, y
 es el mismo en cada reintento y en un reenvío manual. No se garantiza el orden de llegada.
 
+En modo cifrado se verifican tanto el secreto activo como el anterior. Si montas `crearApp` o
+`despacharWebhooks` por separado, ejecuta `recifrarSecretosWebhook(poolDueño, cofre)` durante la migración y
+`exigirSecretosWebhookCifrados(poolApi)` antes de atender. La consola `migrar` hace el recifrado si recibe
+`FHN_CLAVE_CIFRADO`. El worker vuelve a comprobar el webhook y su secreto antes de cada intento; un envío
+que ya arrancó puede coincidir con una desactivación.
+
 ### Entregas, reenvío y evento de prueba
 
 Todas con la llave admin, y solo sobre los webhooks del propio tenant (RLS):
@@ -599,8 +627,8 @@ Todas con la llave admin, y solo sobre los webhooks del propio tenant (RLS):
   `Tiempo agotado`, `Error de red`…). El cuerpo del aviso no se devuelve.
 - `POST /v1/webhooks/{id}/entregas/{entrega}/reenviar` responde 202 `{ entrega }`. Una entrega `FALLIDA` o
   `ENTREGADA` vuelve a `PENDIENTE` con el calendario completo (otros 3 días) y sale en segundos, con el mismo `id`.
-  Una `PENDIENTE` se adelanta a ahora y conserva sus intentos (si justo se estaba enviando, puede llegar dos
-  veces: el receptor ya descarta repetidos por `id`). 409 `WEBHOOK_INACTIVO` si el webhook está desactivado. 409
+  Una `PENDIENTE` conserva sus intentos. Si el worker ya la tiene arrendada, el reenvío no cambia su agenda;
+  en otro caso, adelanta la entrega a ahora. El receptor descarta repetidos por `id`. 409 `WEBHOOK_INACTIVO` si el webhook está desactivado. 409
   `ENTREGA_VENCIDA` si es una entrega de `autorizacion.*` (`ENTREGADA` o `FALLIDA`) cuyo cuerpo ya se vació por
   retención; una de `documento.*` o `webhook.prueba` tan vieja ya se borró y da 404 `NO_ENCONTRADO`.
 - `POST /v1/webhooks/{id}/probar` responde 202 `{ entrega }` y encola un aviso `webhook.prueba` solo para ese
@@ -698,11 +726,6 @@ tu propio verificador, no armes un mapa de la cabecera: con dos `v1`, un mapa se
 las entregas terminadas se borran pasada la retención; el id de entrega es un UUID; la llave admin del negocio
 no pasa por el log del servidor.
 
-**Producción:** Postgres con contraseña y TLS, `DATABASE_URL` con un rol LOGIN propio de la API (con su propia
-contraseña) y `FHN_MIGRAR_URL` con el dueño, `FHN_CLAVE_CIFRADO`, la API detrás de un proxy con HTTPS. El
-`docker-compose.yml` del repositorio es para probar en tu máquina y usa `trust` (sin contraseña): la base no
-publica ningún puerto y solo la alcanzan los contenedores del proyecto, y quien llega a ellos ya puede correr
-`docker compose exec` en ese equipo. Por eso `docker compose up -d --build --wait` funciona sin crear nada antes.
-En un equipo compartido o un servidor, pon contraseñas con un `docker-compose.override.yml` y un `.env` que no se
-versiona (`docs/autoalojamiento.md`, «Contraseña de la base»); la imagen nunca incluye `.env*` ni ese override
-(`.dockerignore`).
+**Producción:** usa el [procedimiento del negocio](https://github.com/AugustoMelara-Dev/factura-hn/blob/main/docs/autoalojamiento.md#poner-en-marcha-un-negocio), con `docker-compose.yml` y `docker-compose.negocio.yml`. El operador recibe `FHN_MIGRAR_URL` para migrar; la API recibe `DATABASE_URL` con su login restringido y `FHN_CLAVE_CIFRADO`. Protege con TLS las conexiones que crucen una red no confiable y publica la API detrás de HTTPS.
+
+El `docker-compose.yml` por sí solo es una demostración local con `trust`: cualquier proceso que llegue a PostgreSQL por la red del proyecto puede autenticarse sin contraseña. No reutilices esa red ni ese volumen para datos reales.

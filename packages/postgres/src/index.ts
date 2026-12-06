@@ -18,7 +18,7 @@
  * const almacen = new AlmacenPostgres(new pg.Pool({ connectionString: process.env.DATABASE_URL }));
  * await almacen.migrar();
  */
-import { identificadorDe, identificadorDeNumero } from 'factura-hn';
+import { identificadorDe, identificadorDeNumero, TIPOS_DOCUMENTO } from 'factura-hn';
 import type {
   AlmacenFiscal,
   AutorizacionCAI,
@@ -134,7 +134,7 @@ GRANT SELECT, INSERT ON fhn_eventos TO ${r};
 DO $$ BEGIN EXECUTE format('GRANT USAGE ON SEQUENCE %s TO ${r}', pg_get_serial_sequence('fhn_eventos', 'id')); END $$;`;
 }
 
-export const VERSION_ESQUEMA_POSTGRES = 4;
+export const VERSION_ESQUEMA_POSTGRES = 7;
 
 /** Esquema idempotente; `migrar()` lo aplica con un candado consultivo para no chocar entre réplicas. */
 export const ESQUEMA_POSTGRES = `
@@ -167,9 +167,26 @@ CREATE TABLE IF NOT EXISTS fhn_documentos (
   UNIQUE (tenant, identificador, correlativo)
 );
 CREATE INDEX IF NOT EXISTS fhn_documentos_fecha ON fhn_documentos (tenant, fecha_emision, numero);
--- Notas de un documento (suma de notas de crédito sobre un original).
-CREATE INDEX IF NOT EXISTS fhn_documentos_referencia ON fhn_documentos (tenant, (datos->'referencia'->>'numero'))
-  WHERE datos->'referencia' IS NOT NULL;
+-- v5: PostgreSQL valida el CHECK sobre TODA la tabla, también con FORCE RLS. No reescribe el JSON.
+ALTER TABLE fhn_documentos DROP CONSTRAINT IF EXISTS fhn_documentos_estado_json;
+ALTER TABLE fhn_documentos ADD CONSTRAINT fhn_documentos_estado_json CHECK ((
+  estado = datos->>'estado' AND CASE estado
+    WHEN 'EMITIDO' THEN datos->'anulacion' IS NULL
+    WHEN 'ANULADO' THEN json_typeof(datos->'anulacion') = 'object'
+      AND json_typeof(datos->'anulacion'->'motivo') = 'string'
+      AND (datos->'anulacion'->>'motivo') ~ '[^[:space:]]'
+      AND json_typeof(datos->'anulacion'->'fecha') = 'string'
+      AND json_typeof(datos->'anulacion'->'hora') = 'string'
+    ELSE false END
+) IS TRUE);
+-- v6: último documento válido de una serie (al anular) sin recorrer la serie entera.
+CREATE INDEX IF NOT EXISTS fhn_documentos_serie_emitidos ON fhn_documentos (tenant, identificador, fecha_emision)
+  WHERE estado = 'EMITIDO';
+-- v7: notas de un documento (anular, saldo de notas de crédito) por una columna propia. Con RLS, PostgreSQL no usa un
+-- índice sobre una expresión con operadores JSON (no son «leakproof»): buscarlas recorría todo el tenant.
+ALTER TABLE fhn_documentos ADD COLUMN IF NOT EXISTS referencia text GENERATED ALWAYS AS (datos->'referencia'->>'numero') STORED;
+CREATE INDEX IF NOT EXISTS fhn_documentos_referencia_numero ON fhn_documentos (tenant, referencia) WHERE referencia IS NOT NULL;
+DROP INDEX IF EXISTS fhn_documentos_referencia;
 -- Bitácora de auditoría: solo inserción.
 CREATE TABLE IF NOT EXISTS fhn_eventos (
   id bigserial PRIMARY KEY,
@@ -209,6 +226,12 @@ END $$;
 
 CREATE OR REPLACE FUNCTION fhn_solo_anular() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.estado IS DISTINCT FROM 'EMITIDO' THEN
+      RAISE EXCEPTION 'factura-hn: un documento nuevo debe estar emitido (Art. 41)';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF NOT (OLD.estado = 'EMITIDO' AND NEW.estado = 'ANULADO' AND NEW.tenant = OLD.tenant
           AND NEW.numero = OLD.numero AND NEW.identificador = OLD.identificador
           AND NEW.correlativo = OLD.correlativo AND NEW.fecha_emision = OLD.fecha_emision
@@ -241,7 +264,7 @@ CREATE TRIGGER fhn_autorizaciones_sin_editar BEFORE UPDATE ON fhn_autorizaciones
 DROP TRIGGER IF EXISTS fhn_autorizaciones_sin_borrar ON fhn_autorizaciones;
 CREATE TRIGGER fhn_autorizaciones_sin_borrar BEFORE DELETE ON fhn_autorizaciones FOR EACH ROW EXECUTE FUNCTION fhn_no_borrar();
 DROP TRIGGER IF EXISTS fhn_documentos_solo_anular ON fhn_documentos;
-CREATE TRIGGER fhn_documentos_solo_anular BEFORE UPDATE ON fhn_documentos FOR EACH ROW EXECUTE FUNCTION fhn_solo_anular();
+CREATE TRIGGER fhn_documentos_solo_anular BEFORE INSERT OR UPDATE ON fhn_documentos FOR EACH ROW EXECUTE FUNCTION fhn_solo_anular();
 CREATE OR REPLACE FUNCTION fhn_bitacora_inmutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   -- v4: la bitácora de un tenant solo de prueba se borra con él en la purga (ver fhn_no_borrar).
@@ -274,6 +297,15 @@ interface FilaDatos {
 /** `pg` entrega `json` ya parseado; otros drivers pueden entregar texto. */
 const leer = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) : v) as T;
 
+/**
+ * Literal SQL seguro (el mismo algoritmo que `escapeLiteral` de `pg`): comillas y barras duplicadas y, si hay barras,
+ * la forma `E'…'`, correcta con cualquier valor de `standard_conforming_strings`.
+ */
+function literal(texto: string): string {
+  const cuerpo = texto.replace(/'/g, "''");
+  return texto.includes('\\') ? ` E'${cuerpo.replace(/\\/g, '\\\\')}'` : `'${cuerpo}'`;
+}
+
 /** Condiciones SQL de `FiltroDocumentos` (parámetros posicionales; `$1` es el tenant). */
 function condicionesDocumentos(tenant: string, filtro: FiltroDocumentos) {
   const donde = ['tenant = $1'];
@@ -286,7 +318,7 @@ function condicionesDocumentos(tenant: string, filtro: FiltroDocumentos) {
   if (filtro.hasta) agregar('fecha_emision <= ?', filtro.hasta);
   if (filtro.identificador) agregar('identificador = ?', filtro.identificador);
   if (filtro.tipoDocumento) agregar("datos->>'tipoDocumento' = ?", filtro.tipoDocumento);
-  if (filtro.referencia) agregar("datos->'referencia'->>'numero' = ?", filtro.referencia);
+  if (filtro.referencia) agregar('referencia = ?', filtro.referencia);
   return { donde, parametros, agregar };
 }
 
@@ -354,9 +386,12 @@ ${permisosFiscales(rol)}`);
       c.release(destruir || errorConexion !== null);
     };
     try {
-      await c.query(opciones.soloLectura ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
-      if (this.rol) await c.query(`SET LOCAL ROLE ${this.rol}`);
-      await c.query("SELECT set_config('factura_hn.tenant', $1, true)", [this.tenant]);
+      // Un solo viaje: sin parámetros, `pg` manda las tres sentencias juntas (protocolo simple). El rol ya está
+      // validado y el tenant va como literal escapado.
+      await c.query(
+        `${opciones.soloLectura ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN'};` +
+          `${this.rol ? ` SET LOCAL ROLE ${this.rol};` : ''} SELECT set_config('factura_hn.tenant', ${literal(this.tenant)}, true)`,
+      );
       const resultado = await fn(this.tx(c));
       await c.query('COMMIT');
       devolver(false);
@@ -373,58 +408,76 @@ ${permisosFiscales(rol)}`);
 
   private tx(c: ClientePostgres): TransaccionPostgres {
     const t = this.tenant;
+    /** Autorizaciones por identificador, leídas una vez por transacción (ver `autorizaciones`). */
+    const delPunto = new Map<string, AutorizacionCAI[]>();
     return {
       tenant: t,
       consulta: <F = Record<string, unknown>>(texto: string, parametros?: unknown[]) => c.query<F>(texto, parametros),
       async bloquearSerie(id: string): Promise<EstadoSerie> {
-        await c.query('INSERT INTO fhn_series (tenant, identificador) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t, id]);
-        const r = await c.query<{ ultimo: number | null; ultima_fecha: string | null }>(
-          "SELECT ultimo, to_char(ultima_fecha, 'YYYY-MM-DD') AS ultima_fecha FROM fhn_series WHERE tenant = $1 AND identificador = $2 FOR UPDATE",
-          [t, id],
-        );
+        const bloquear = () =>
+          c.query<{ ultimo: number | null; ultima_fecha: string | null }>(
+            "SELECT ultimo, to_char(ultima_fecha, 'YYYY-MM-DD') AS ultima_fecha FROM fhn_series WHERE tenant = $1 AND identificador = $2 FOR UPDATE",
+            [t, id],
+          );
+        // La serie casi siempre existe: un viaje. Solo la primera vez se crea y se vuelve a bloquear.
+        let r = await bloquear();
+        if (!r.rows[0]) {
+          await c.query('INSERT INTO fhn_series (tenant, identificador) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t, id]);
+          r = await bloquear();
+        }
         const fila = r.rows[0]!;
         return { ultimo: fila.ultimo ?? null, ultimaFecha: fila.ultima_fecha ?? null };
       },
       async autorizaciones(id: string): Promise<AutorizacionCAI[]> {
-        const r = await c.query<FilaDatos>(
-          'SELECT datos FROM fhn_autorizaciones WHERE tenant = $1 AND identificador = $2 ORDER BY rango_inicial',
-          [t, id],
-        );
-        return r.rows.map((f) => leer<AutorizacionCAI>(f.datos));
+        // Las del punto de emisión (todos los tipos) en un viaje, una vez por transacción: el núcleo pide las de
+        // varios tipos del mismo punto. No se repite la lectura porque las autorizaciones no se editan ni se
+        // borran (disparadores) y registrar una nueva en el punto bloquea todas sus series, también las que esta
+        // transacción ya bloqueó antes de leer; las que esta transacción registra se agregan al guardarlas.
+        if (!delPunto.has(id)) {
+          const punto = id.slice(0, 8);
+          const ids = [...new Set([id, ...Object.keys(TIPOS_DOCUMENTO).map((tipo) => `${punto}${tipo}`)])];
+          const r = await c.query<FilaDatos & { identificador: string }>(
+            'SELECT identificador, datos FROM fhn_autorizaciones WHERE tenant = $1 AND identificador = ANY($2::text[]) ORDER BY rango_inicial',
+            [t, ids],
+          );
+          for (const i of ids) delPunto.set(i, []);
+          for (const f of r.rows) delPunto.get(f.identificador)?.push(leer<AutorizacionCAI>(f.datos));
+        }
+        return delPunto.get(id)!.map((a) => ({ ...a }));
       },
       async guardarAutorizacion(a: AutorizacionCAI): Promise<void> {
+        const id = identificadorDe(a);
         await c.query(
           'INSERT INTO fhn_autorizaciones (tenant, identificador, cai, rango_inicial, rango_final, datos) VALUES ($1, $2, $3, $4, $5, $6)',
-          [t, identificadorDe(a), a.cai, a.rangoInicial, a.rangoFinal, JSON.stringify(a)],
+          [t, id, a.cai, a.rangoInicial, a.rangoFinal, JSON.stringify(a)],
         );
+        const lista = delPunto.get(id);
+        if (lista) (lista.push({ ...a }), lista.sort((x, y) => x.rangoInicial - y.rangoInicial));
       },
       async guardarDocumento(doc: DocumentoFiscal): Promise<void> {
-        const id = identificadorDeNumero(doc.numero);
+        // Documento y serie en una sentencia: si el INSERT falla (número repetido), no se toca la serie.
         await c.query(
-          'INSERT INTO fhn_documentos (tenant, numero, identificador, correlativo, fecha_emision, estado, datos) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-          [t, doc.numero, id, doc.correlativo, doc.fechaEmision, doc.estado, JSON.stringify(doc)],
-        );
-        await c.query(
-          `INSERT INTO fhn_series (tenant, identificador, ultimo, ultima_fecha) VALUES ($1, $2, $3, $4)
+          `WITH d AS (
+             INSERT INTO fhn_documentos (tenant, numero, identificador, correlativo, fecha_emision, estado, datos)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING tenant, identificador, correlativo, fecha_emision)
+           INSERT INTO fhn_series (tenant, identificador, ultimo, ultima_fecha) SELECT * FROM d
            ON CONFLICT (tenant, identificador) DO UPDATE SET ultimo = excluded.ultimo, ultima_fecha = excluded.ultima_fecha`,
-          [t, id, doc.correlativo, doc.fechaEmision],
+          [t, doc.numero, identificadorDeNumero(doc.numero), doc.correlativo, doc.fechaEmision, doc.estado, JSON.stringify(doc)],
         );
       },
       async guardarAnulacion(doc: DocumentoFiscal): Promise<void> {
-        const r = await c.query('UPDATE fhn_documentos SET estado = $1, datos = $2 WHERE tenant = $3 AND numero = $4', [
-          doc.estado,
-          JSON.stringify(doc),
-          t,
-          doc.numero,
-        ]);
-        if (r.rowCount !== 1) throw new Error(`No existe el documento ${doc.numero}`);
-        // La referencia cronológica es el último documento válido (Art. 43).
-        await c.query(
-          `UPDATE fhn_series SET ultima_fecha = (
-             SELECT max(fecha_emision) FROM fhn_documentos WHERE tenant = $1 AND identificador = $2 AND estado = 'EMITIDO')
-           WHERE tenant = $1 AND identificador = $2`,
-          [t, identificadorDeNumero(doc.numero)],
+        // Una sentencia: anula y recalcula la referencia cronológica, el último documento válido (Art. 43). Las
+        // partes de una sentencia ven la misma instantánea, así que el máximo excluye a mano el que se anula.
+        const r = await c.query(
+          `WITH d AS (
+             UPDATE fhn_documentos SET estado = $1, datos = $2 WHERE tenant = $3 AND numero = $4 RETURNING identificador)
+           UPDATE fhn_series s SET ultima_fecha = (
+             SELECT max(fecha_emision) FROM fhn_documentos
+              WHERE tenant = $3 AND identificador = d.identificador AND estado = 'EMITIDO' AND numero <> $4)
+           FROM d WHERE s.tenant = $3 AND s.identificador = d.identificador`,
+          [doc.estado, JSON.stringify(doc), t, doc.numero],
         );
+        if (r.rowCount !== 1) throw new Error(`No existe el documento ${doc.numero}`);
       },
       async buscarDocumento(numero: string): Promise<DocumentoFiscal | null> {
         const r = await c.query<FilaDatos>('SELECT datos FROM fhn_documentos WHERE tenant = $1 AND numero = $2', [t, numero]);
@@ -477,4 +530,3 @@ ${permisosFiscales(rol)}`);
     };
   }
 }
-

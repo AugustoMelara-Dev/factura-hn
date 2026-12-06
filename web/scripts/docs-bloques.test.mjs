@@ -74,18 +74,22 @@ test('docker-compose.yml: la base está «sana» solo cuando acepta conexiones p
   const salud = /healthcheck:\n([\s\S]*?)\n\n/.exec(compose)?.[1] ?? '';
   assert.match(salud, /pg_isready -h 127\.0\.0\.1 /, 'por TCP: el servidor temporal del initdb solo escucha en el socket');
   assert.match(salud, /start_period: \d+s/);
-  assert.match(compose, /- \.\/scripts\/db-init:\/docker-entrypoint-initdb\.d:ro/);
+  const negocio = leer('docker-compose.negocio.yml');
+  assert.match(negocio, /- \.\/scripts\/db-init:\/docker-entrypoint-initdb\.d:ro/, 'el negocio crea fhn_api al crear la base');
   assert.ok(existsSync(join(RAIZ, 'scripts/db-init/10-rol-api.sh')));
 });
 
-test('autoalojamiento: restaurar en una instalación nueva arranca todo antes de pg_restore y detiene la API', () => {
+test('autoalojamiento: restaurar en una instalación nueva crea los roles antes de pg_restore y prepara con operador', () => {
   const restaurar = bloques('docs/autoalojamiento.md').find((b) => b.codigo.includes('pg_restore'));
   assert.ok(restaurar, 'bloque con pg_restore');
   const l = restaurar.codigo.trim().split('\n');
-  assert.equal(l[0], 'docker compose up -d --build --wait', 'la instalación nueva crea los roles fhn_app y fhn_api');
-  assert.equal(l[1], 'docker compose stop api');
-  assert.match(l[2], /pg_restore .*--single-transaction --exit-on-error/);
-  assert.equal(l.at(-1), 'docker compose up -d --wait');
+  const i = (patron) => l.findIndex((x) => patron.test(x));
+  assert.ok(i(/CREATE ROLE fhn_api /) >= 0 && i(/CREATE ROLE fhn_app /) >= 0, 'crea fhn_api y fhn_app');
+  assert.ok(i(/CREATE ROLE fhn_api /) < i(/pg_restore/) && i(/CREATE ROLE fhn_app /) < i(/pg_restore/), 'los roles van antes');
+  assert.match(l[i(/pg_restore/)], /--single-transaction --exit-on-error/);
+  assert.ok(i(/run --rm --build operador/) > i(/pg_restore/), 'operador prepara la base restaurada');
+  assert.match(l.at(-1), /up -d --build --wait api$/);
+  assert.ok(!l.some((x) => /exec .*api factura-hn-api/.test(x)), 'la API del negocio no recibe al dueño');
 });
 
 test('las declaraciones ocultas no importan por el lector: lo de factura-hn que usa el código, el código lo importa', () => {

@@ -4,30 +4,33 @@
  * o con el MCP Inspector.
  *
  * Corre como su propio proceso y habla con la API de factura-hn por HTTP, con una llave de API por conexión:
- * - `POST|GET|DELETE /mcp/<token>`: la URL con un token `fhnmcp_…` (lo crea `factura-hn-api llave crear … --mcp`). De
- *   ella se deriva la llave (ver `token.ts`). Es la forma que funciona en Claude y ChatGPT, que agregan un conector
- *   solo con su URL.
- * - `POST|GET|DELETE /mcp` con `Authorization: Bearer <llave fhn_… o token fhnmcp_…>`: para clientes que mandan
- *   cabeceras (MCP Inspector, un agente propio).
+ * - `POST|GET|DELETE /mcp` con `Authorization: Bearer <llave fhn_… o token fhnmcp_…>`: MCP Inspector, un agente
+ *   propio o un cliente que manda cabeceras.
+ * - `POST|GET|DELETE /mcp/<token>`: compatibilidad opcional (`FHN_MCP_URL_LEGADA=1`, o `FHN_MCP_SOLO_URL=1`) para
+ *   clientes que solo aceptan una URL, como un conector personalizado de Claude o ChatGPT. El token `fhnmcp_…` lo crea
+ *   `factura-hn-api llave crear … --mcp`; de él se deriva la llave (ver `token.ts`). Desactivada por defecto.
+ * Un token `fhnmcp_` (en la URL o por Bearer) solo vale si es de una llave de caja: no anula ni administra.
  *
  * No guarda datos ni credenciales: cada sesión MCP vive en memoria, atada a su llave, y vence por inactividad. La API
  * hace todo lo demás (aislamiento por tenant con RLS, límites, idempotencia, reglas fiscales).
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
+import { finished } from 'node:stream/promises';
 import { StreamableHTTPServerTransport, type EventStore } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isJsonContentType } from '@modelcontextprotocol/sdk/shared/mediaType.js';
 import { isInitializeRequest, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import { crearCliente, ErrorFacturaHN } from '@factura-hn/cliente';
+import { crearCliente, ErrorFacturaHN, type Sesion as SesionApi } from '@factura-hn/cliente';
 import { BackendApi } from './backend';
-import { crearServidorMCP } from './servidor';
+import { crearServidorMCP, type OpcionesServidorMCP } from './servidor';
 import { esLlaveApi, llaveDeTokenMcp } from './token';
 import { versionPaquete } from './version';
 
 /** Orígenes de navegador aceptados por defecto (si la solicitud trae `Origin`): los clientes web conocidos. */
 export const ORIGENES_MCP_POR_DEFECTO = ['https://claude.ai', 'https://claude.com', 'https://chatgpt.com', 'https://chat.openai.com'] as const;
 
-export interface OpcionesMcpHttp {
+export interface OpcionesMcpHttp extends Pick<OpcionesServidorMCP, 'permitirEmisionesSinConfirmacion'> {
   /** URL de la API de factura-hn (p. ej. la de la red privada del proveedor). */
   urlApi: string;
   /**
@@ -43,6 +46,8 @@ export interface OpcionesMcpHttp {
   proxiesDeConfianza?: number | readonly string[];
   /** Cabecera con la dirección del cliente que pone el proxy de confianza (p. ej. `fly-client-ip`). Nunca por defecto. */
   cabeceraIpCliente?: string;
+  /** Redes (IP o CIDR) de los proxies cuyo `cabeceraIpCliente` se cree. Sin ellas, la cabecera se ignora. */
+  redesIpCliente?: readonly string[];
   /** Orígenes aceptados cuando la solicitud trae `Origin` (protección contra DNS rebinding). Sin `Origin`, se acepta. */
   origenes?: readonly string[];
   /** Sesiones MCP abiertas a la vez en el proceso. Por defecto 100. */
@@ -50,13 +55,18 @@ export interface OpcionesMcpHttp {
   /** Sesiones abiertas a la vez por llave; la más vieja se cierra al abrir otra. Por defecto 3. */
   sesionesPorLlave?: number;
   /**
-   * Sesiones abiertas a la vez por tenant (un entorno, con todas sus llaves) y por dirección del cliente; al pasar
-   * el cupo se cierra la más vieja de ese tenant o de esa dirección, nunca la de otro. Por defecto 3 y 6.
+   * Sesiones por tenant y por dirección. Una admisión solo puede reemplazar sesiones de su propio tenant.
+   * Si el cupo de la dirección está ocupado por otros tenants, se rechaza la admisión. Por defecto 3 y 6.
    */
   sesionesPorTenant?: number;
   sesionesPorIp?: number;
   /** Llaves o tokens que la API rechazó, por minuto por dirección; más allá, 429 sin preguntarle. Por defecto 10. */
   rechazosPorMinutoIp?: number;
+  /** Consultas de autenticación simultáneas en el proceso y por dirección. Por defecto 32 y 4. */
+  maxValidaciones?: number;
+  validacionesPorIp?: number;
+  /** Plazo en ms para que la API responda a una consulta de autenticación. Por defecto 5000. */
+  validacionTimeoutMs?: number;
   /** Bytes de eventos guardados para reconexión: por sesión y en todo el proceso. Por defecto 1 MiB y 64 MiB. */
   maxBytesEventosSesion?: number;
   maxBytesEventos?: number;
@@ -67,10 +77,12 @@ export interface OpcionesMcpHttp {
   solicitudesPorMinutoLlave?: number;
   /** Bytes de un cuerpo de solicitud. Por defecto 64 KiB. */
   maxCuerpo?: number;
-  /** Caracteres del resultado de una herramienta (ver `maxResultado` de `crearServidorMCP`). Por defecto 64 KiB. */
+  /** Caracteres del resultado de una herramienta (ver `maxResultado` de `crearServidorMCP`). Por defecto 65 536. */
   maxResultado?: number;
   /** Acepta `Authorization: Bearer` en `/mcp`. Por defecto true. */
   permitirBearer?: boolean;
+  /** Acepta la ruta antigua `/mcp/<token>`. Desactivada por defecto, salvo en el modo solo URL. */
+  permitirUrlLegada?: boolean;
   /** fetch hacia la API (para pruebas). */
   fetch?: typeof fetch;
   registrar?: (mensaje: string, error?: unknown) => void;
@@ -95,10 +107,9 @@ class Cubetas {
     return Math.max(1, Math.ceil(((1 - b.fichas) * 60) / this.porMinuto));
   }
   /** Como `tomar`, sin gastar ficha. */
-  espera(clave: string): number {
+  espera(clave: string, reservadas = 0): number {
     const b = this.c.get(clave);
-    if (!b) return 0;
-    const fichas = Math.min(this.porMinuto, b.fichas + ((Date.now() - b.t) / 60_000) * this.porMinuto);
+    const fichas = (b ? Math.min(this.porMinuto, b.fichas + ((Date.now() - b.t) / 60_000) * this.porMinuto) : this.porMinuto) - reservadas;
     return fichas >= 1 ? 0 : Math.max(1, Math.ceil(((1 - fichas) * 60) / this.porMinuto));
   }
 }
@@ -117,6 +128,7 @@ interface PresupuestoEventos {
 export class EventosEnMemoria implements EventStore {
   private readonly eventos: Array<{ id: string; stream: string; mensaje: JSONRPCMessage; bytes: number }> = [];
   private bytes = 0;
+  private cerrado = false;
   constructor(
     private readonly global: PresupuestoEventos,
     private readonly maximo = 200,
@@ -131,7 +143,8 @@ export class EventosEnMemoria implements EventStore {
   }
   async storeEvent(stream: string, mensaje: JSONRPCMessage): Promise<string> {
     const id = `${stream}_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
-    const bytes = JSON.stringify(mensaje).length;
+    if (this.cerrado) return id;
+    const bytes = Buffer.byteLength(`event: message\nid: ${id}\ndata: ${JSON.stringify(mensaje)}\n\n`);
     // Un evento que no cabe ni solo no se guarda: el cliente lo recibe igual; solo no se puede repetir.
     if (bytes > this.maxBytes || bytes > this.global.maximo) return id;
     while (this.eventos.length >= this.maximo || this.bytes + bytes > this.maxBytes) this.descartarViejo();
@@ -141,8 +154,9 @@ export class EventosEnMemoria implements EventStore {
     this.global.usados += bytes;
     return id;
   }
-  /** Devuelve al presupuesto global lo que ocupaba esta sesión (al cerrarla). */
+  /** Devuelve al presupuesto global lo que ocupaba esta sesión y descarta resultados tardíos. */
   liberar(): void {
+    this.cerrado = true;
     while (this.descartarViejo());
   }
   get ocupados(): number {
@@ -155,8 +169,11 @@ export class EventosEnMemoria implements EventStore {
     const i = this.eventos.findIndex((e) => e.id === ultimo);
     if (i < 0) return '';
     const stream = this.eventos[i]!.stream;
-    for (const e of this.eventos.slice(i + 1)) if (e.stream === stream) await send(e.id, e.mensaje);
-    return stream;
+    for (const e of this.eventos.slice(i + 1)) {
+      if (this.cerrado) return '';
+      if (e.stream === stream) await send(e.id, e.mensaje);
+    }
+    return this.cerrado ? '' : stream;
   }
 }
 
@@ -167,17 +184,36 @@ interface Sesion {
   huella: string;
   /** Tenant de la llave (de `GET /v1/sesion`) y dirección del cliente: cada uno tiene su cupo de sesiones. */
   tenant: string;
+  alcance: string;
   ip: string;
   ultimoUso: number;
+  inicializada: boolean;
+}
+
+const alcanceDe = ({ tenant, modoTenant, llave }: SesionApi) =>
+  JSON.stringify([tenant, modoTenant, llave?.id, llave?.rol, llave?.establecimiento, llave?.puntoEmision]);
+
+/** Rol de la llave de la sesión y su caja (el punto de emisión al que está atada, si lo tiene). */
+function rolYCaja({ llave }: SesionApi): { rol: 'admin' | 'caja'; caja: { establecimiento: string; puntoEmision: string } | null } {
+  const establecimiento = llave?.establecimiento;
+  const puntoEmision = llave?.puntoEmision;
+  return {
+    rol: llave?.rol === 'caja' ? 'caja' : 'admin',
+    caja: establecimiento && puntoEmision ? { establecimiento, puntoEmision } : null,
+  };
 }
 
 /** Error JSON-RPC sin id, con el mensaje en español, y el estado HTTP. */
 function responderError(res: ServerResponse, estado: number, mensaje: string, codigo = -32000, cabeceras: Record<string, string> = {}): void {
+  if (res.destroyed) return;
   if (res.headersSent) {
     res.end();
     return;
   }
-  res.writeHead(estado, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...cabeceras });
+  res.writeHead(estado, {
+    'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+    ...(estado === 401 ? { 'www-authenticate': 'Bearer' } : {}), ...cabeceras,
+  });
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: codigo, message: mensaje }, id: null }));
 }
 
@@ -209,6 +245,56 @@ async function leerCuerpo(req: IncomingMessage, max: number): Promise<string> {
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** Una dirección sin corchetes, en minúsculas y, la IPv4 mapeada en IPv6, como IPv4. */
 const normalizar = (ip: string) => ip.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/^::ffff:(?=\d)/, '');
+
+/**
+ * Lee `FHN_IP_CLIENTE_REDES`: direcciones o rangos CIDR de los proxies cuyo `FHN_IP_CLIENTE_CABECERA` se cree.
+ * Vacío es una lista vacía: sin redes de confianza, la cabecera no se usa.
+ */
+export function leerRedesIpCliente(texto: string | undefined): readonly string[] {
+  const t = (texto ?? '').trim();
+  if (!t) return [];
+  const lista = t.split(',').map((s) => s.trim()).filter(Boolean);
+  for (const entrada of lista) {
+    const partes = entrada.split('/');
+    const [dir, prefijo] = partes;
+    const ip = normalizar(dir!);
+    const tipo = isIP(ip);
+    const max = tipo === 6 ? 128 : 32;
+    if (partes.length > 2 || !tipo || (prefijo !== undefined && (!/^\d{1,3}$/.test(prefijo) || Number(prefijo) < 1 || Number(prefijo) > max))) {
+      throw new Error(`FHN_IP_CLIENTE_REDES debe ser una lista de direcciones o rangos CIDR (no "${entrada}").`);
+    }
+  }
+  if (!lista.length) throw new Error('FHN_IP_CLIENTE_REDES no puede quedar vacía si se define.');
+  return lista;
+}
+
+const comprobadoresRedes = new WeakMap<readonly string[], (ip: string) => boolean>();
+
+/** ¿La dirección es una de la lista o cae en uno de sus rangos? Se prepara una vez por lista. */
+function esDeRedConfianza(lista: readonly string[], ip: string): boolean {
+  let f = comprobadoresRedes.get(lista);
+  if (!f) {
+    const exactas = new Set<string>();
+    const block = new BlockList();
+    for (const entrada of lista) {
+      const [dir, prefijo] = entrada.split('/');
+      const valor = normalizar(dir!);
+      if (prefijo === undefined) {
+        exactas.add(valor);
+        continue;
+      }
+      block.addSubnet(valor, Number(prefijo), isIP(valor) === 6 ? 'ipv6' : 'ipv4');
+    }
+    f = (dir: string) => {
+      const valor = normalizar(dir);
+      if (exactas.has(valor)) return true;
+      const tipo = isIP(valor);
+      return tipo !== 0 && block.check(valor, tipo === 6 ? 'ipv6' : 'ipv4');
+    };
+    comprobadoresRedes.set(lista, f);
+  }
+  return f(ip);
+}
 /** IPv6 por su /64; IPv4 tal cual. */
 function agrupar(ip: string): string {
   const v = normalizar(ip);
@@ -224,10 +310,17 @@ function agrupar(ip: string): string {
  * La dirección del cliente (sin agrupar), con las mismas reglas que la API (ver `OpcionesMcpHttp.proxiesDeConfianza`).
  * Es la que se manda a la API en `X-Forwarded-For`.
  */
-export function direccionDelCliente(req: IncomingMessage, proxies: number | readonly string[] = 0, cabecera?: string): string {
+export function direccionDelCliente(
+  req: IncomingMessage,
+  proxies: number | readonly string[] = 0,
+  cabecera?: string,
+  redesCliente: readonly string[] = [],
+): string {
   const socket = normalizar(req.socket.remoteAddress ?? 'desconocida');
   const valida = (t: string | undefined) => (t && isIP(normalizar(t)) !== 0 ? normalizar(t) : undefined);
-  if (cabecera) {
+  // Solo se cree la cabecera del proxy si el socket viene de una de sus redes: una instancia accesible directa
+  // no puede elegir su dirección (y con ella su cubeta de límites).
+  if (cabecera && redesCliente.length && esDeRedConfianza(redesCliente, socket)) {
     const v = req.headers[cabecera.toLowerCase()];
     const t = valida((Array.isArray(v) ? v[0] : v)?.trim());
     if (t) return t;
@@ -252,8 +345,13 @@ export function direccionDelCliente(req: IncomingMessage, proxies: number | read
 }
 
 /** La cubeta de la dirección del cliente para los límites: IPv4 tal cual, IPv6 por su /64. */
-export function ipDelCliente(req: IncomingMessage, proxies: number | readonly string[] = 0, cabecera?: string): string {
-  return agrupar(direccionDelCliente(req, proxies, cabecera));
+export function ipDelCliente(
+  req: IncomingMessage,
+  proxies: number | readonly string[] = 0,
+  cabecera?: string,
+  redesCliente: readonly string[] = [],
+): string {
+  return agrupar(direccionDelCliente(req, proxies, cabecera, redesCliente));
 }
 
 /**
@@ -261,12 +359,12 @@ export function ipDelCliente(req: IncomingMessage, proxies: number | readonly st
  * válidas de cada visitante por separado y no los de todos juntos (todos llegan desde este proceso). La API la cree
  * solo si tiene a este proceso en `FHN_PROXIES_DE_CONFIANZA`.
  */
-function fetchConCliente(base: typeof fetch, direccion: string): typeof fetch {
+function fetchConCliente(base: typeof fetch, direccion: string, signal?: AbortSignal): typeof fetch {
   return (async (entrada: RequestInfo | URL, init?: RequestInit) => {
     const solicitud = new Request(entrada, init);
     const cabeceras = new Headers(solicitud.headers);
     cabeceras.set('x-forwarded-for', direccion);
-    return base(new Request(solicitud, { headers: cabeceras }));
+    return base(new Request(solicitud, { headers: cabeceras, ...(signal ? { signal, cache: 'no-store' } : {}) }));
   }) as typeof fetch;
 }
 
@@ -281,6 +379,8 @@ export interface ManejadorMcpHttp {
 
 export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
   const urlApi = o.urlApi.replace(/\/+$/, '');
+  const permitirBearer = o.permitirBearer ?? true;
+  const permitirUrlLegada = o.permitirUrlLegada ?? !permitirBearer;
   const origenes = new Set(o.origenes ?? ORIGENES_MCP_POR_DEFECTO);
   const maxSesiones = o.maxSesiones ?? 100;
   const porLlave = o.sesionesPorLlave ?? 3;
@@ -291,11 +391,19 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
   const porTenant = o.sesionesPorTenant ?? 3;
   const porIpSesiones = o.sesionesPorIp ?? 6;
   const rechazos = new Cubetas(o.rechazosPorMinutoIp ?? 10);
+  const maxValidaciones = o.maxValidaciones ?? 32;
+  const validacionesPorIp = o.validacionesPorIp ?? 4;
+  const validacionTimeout = o.validacionTimeoutMs ?? 5_000;
+  let validaciones = 0;
+  const validacionesIp = new Map<string, { total: number; iniciales: number }>();
+  const validacionesLlave = new Map<string, { total: number; invalidada: boolean }>();
   const presupuesto: PresupuestoEventos = { usados: 0, maximo: o.maxBytesEventos ?? 64 * 1024 * 1024 };
   const maxBytesSesion = o.maxBytesEventosSesion ?? 1024 * 1024;
   const fetchApi = o.fetch ?? fetch;
-  const registrar = o.registrar ?? ((m: string, e?: unknown) => console.error(m, e ?? ''));
+  const registrar = o.registrar ?? console.error;
+  // Cada entrada ocupa cupo desde la reserva, aunque el SDK aún no haya publicado la sesión.
   const sesiones = new Map<string, Sesion>();
+  let cerrado = false;
 
   const cerrarSesion = async (id: string) => {
     const s = sesiones.get(id);
@@ -304,26 +412,25 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
     s.eventos.liberar();
     await s.transporte.close().catch(() => undefined);
   };
-  /** Cierra las más viejas de las sesiones que cumplen `es` hasta dejar `cupo - 1` (lugar para la nueva). */
-  const hacerLugar = async (es: (s: Sesion) => boolean, cupo: number) => {
-    const de = [...sesiones.entries()].filter(([, s]) => es(s)).sort((a, b) => a[1].ultimoUso - b[1].ultimoUso);
-    for (const [id] of de.slice(0, Math.max(0, de.length - cupo + 1))) await cerrarSesion(id);
+  const vencida = (s: Sesion, ahora: number) => ahora - s.ultimoUso >= inactiva;
+  const limpiarVencidas = () => {
+    const ahora = Date.now();
+    for (const [id, s] of sesiones) if (vencida(s, ahora)) void cerrarSesion(id);
   };
-  const barrido = setInterval(() => {
-    const limite = Date.now() - inactiva;
-    for (const [id, s] of sesiones) if (s.ultimoUso < limite) void cerrarSesion(id);
-  }, Math.min(60_000, Math.max(1000, Math.floor(inactiva / 2))));
+  const barrido = setInterval(limpiarVencidas, Math.min(60_000, Math.max(1000, Math.floor(inactiva / 2))));
   barrido.unref();
 
   /**
-   * La llave de la solicitud: del token de la ruta o de `Authorization: Bearer`. `porToken` dice si vino de un token
-   * `fhnmcp_`, que va en una URL y solo puede ser de una llave de caja.
+   * La llave de la solicitud: del token de la ruta (si la ruta legada está activa) o de `Authorization: Bearer`.
+   * `porToken` dice si vino de un token `fhnmcp_`, que puede ir en una URL y solo puede ser de una llave de caja.
    */
   function llaveDe(req: IncomingMessage, ruta: string): { llave: string; porToken: boolean } {
-    const m = /^\/mcp\/([^/]+)$/.exec(ruta);
-    // Otra ruta bajo /mcp/ (p. ej. /mcp/<token>/x) no existe: no se responde como si faltara la llave.
-    if (!m && ruta.startsWith('/mcp/')) throw new ErrorHttp(404, 'No existe esta URL del MCP. Revisa que la copiaste completa.');
-    if (m) {
+    if (ruta !== '/mcp') {
+      if (!permitirUrlLegada) throw new ErrorHttp(404, 'Ruta no encontrada.');
+      const m = /^\/mcp\/([^/]+)$/.exec(ruta);
+      // Otra ruta bajo /mcp/ (p. ej. /mcp/<token>/x) no existe: no se responde como si faltara la llave.
+      if (!m) throw new ErrorHttp(404, 'No existe esta URL del MCP. Revisa que la copiaste completa.');
+      if (req.headers.authorization !== undefined) throw new ErrorHttp(400, 'Usa una sola credencial por solicitud.');
       let token: string;
       try {
         token = decodeURIComponent(m[1]!);
@@ -335,86 +442,157 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
       if (!llave) throw new ErrorHttp(404, 'No existe esta URL del MCP. Revisa que la copiaste completa.');
       return { llave, porToken: true };
     }
-    if (!(o.permitirBearer ?? true)) throw new ErrorHttp(404, 'Ruta no encontrada. Usa la URL del MCP con tu token (/mcp/<token>).');
+    if (!permitirBearer) {
+      throw new ErrorHttp(404, permitirUrlLegada ? 'Ruta no encontrada. Usa la URL del MCP con tu token (/mcp/<token>).' : 'Ruta no encontrada.');
+    }
     const auth = String(req.headers.authorization ?? '');
     const credencial = /^bearer +(\S+)$/i.exec(auth.trim())?.[1] ?? '';
     const llave = esLlaveApi(credencial) ? credencial : llaveDeTokenMcp(credencial);
     if (!llave) {
-      throw new ErrorHttp(401, 'Falta la llave: usa la URL del MCP con tu token (/mcp/<token>) o la cabecera Authorization: Bearer con tu llave de factura-hn.');
+      throw new ErrorHttp(401, permitirUrlLegada
+        ? 'Falta la llave: usa la URL del MCP con tu token (/mcp/<token>) o la cabecera Authorization: Bearer con tu llave de factura-hn.'
+        : 'Falta la llave: usa la cabecera Authorization: Bearer en /mcp.');
     }
     return { llave, porToken: !esLlaveApi(credencial) };
   }
 
   /**
-   * Comprueba la llave contra la API antes de abrir una sesión (así el conector falla al agregarlo, no después) y
-   * devuelve su tenant, su rol y su caja (si la llave está atada a un punto de emisión). Una dirección que ya mandó
-   * muchas llaves rechazadas recibe 429 sin preguntarle a la API. Un token `fhnmcp_` (`porToken`) solo vale si es de
+   * Comprueba la llave y el alcance en la API antes de abrir o usar una sesión. Una denegación invalida también
+   * las comprobaciones de la misma llave que ya estaban en curso. Un token `fhnmcp_` (`porToken`) solo vale si es de
    * una llave de caja: la URL puede filtrarse, así que no puede anular ni administrar.
    */
-  async function validarLlave(
-    llave: string, ip: string, direccion: string, porToken: boolean,
-  ): Promise<{ tenant: string; rol: 'admin' | 'caja'; caja: { establecimiento: string; puntoEmision: string } | null }> {
-    const espera = rechazos.espera(ip);
+  async function validarLlave(llave: string, huella: string, ip: string, direccion: string, inicial: boolean, porToken: boolean) {
+    const enVuelo = validacionesIp.get(ip) ?? { total: 0, iniciales: 0 };
+    const espera = inicial ? rechazos.espera(ip, enVuelo.iniciales) : 0;
     if (espera) throw new ErrorHttp(429, 'Demasiadas llaves o URL del MCP no válidas desde tu dirección. Espera y reintenta.', -32000, { 'retry-after': String(espera) });
-    let s: Awaited<ReturnType<ReturnType<typeof crearCliente>['sesion']>>;
+    if (enVuelo.total >= validacionesPorIp || validaciones >= maxValidaciones) {
+      throw new ErrorHttp(429, 'Demasiadas llaves por validar a la vez. Espera y reintenta.', -32000, { 'retry-after': '1' });
+    }
+    validaciones++;
+    enVuelo.total++;
+    if (inicial) enVuelo.iniciales++;
+    validacionesIp.set(ip, enVuelo);
+    const vigencia = validacionesLlave.get(huella) ?? { total: 0, invalidada: false };
+    vigencia.total++;
+    validacionesLlave.set(huella, vigencia);
+    let datos: SesionApi;
     try {
-      s = await crearCliente({ url: urlApi, llave, fetch: fetchConCliente(fetchApi, direccion) }).sesion();
+      const signal = AbortSignal.timeout(validacionTimeout);
+      datos = await crearCliente({ url: urlApi, llave, fetch: fetchConCliente(fetchApi, direccion, signal) }).sesion();
+      signal.throwIfAborted();
+      if (typeof datos?.tenant !== 'string' || !datos.tenant) throw new Error('Respuesta de sesión no válida.');
     } catch (e) {
       if (e instanceof ErrorFacturaHN && (e.estado === 401 || e.estado === 403)) {
-        rechazos.tomar(ip);
-        throw new ErrorHttp(401, `La API no acepta esta llave o esta URL del MCP (${e.codigo}): ${e.message}`);
+        vigencia.invalidada = true;
+        retirarLlave(huella);
+        if (inicial) rechazos.tomar(ip);
+        throw new ErrorHttp(401, e.codigo === 'ENTORNO_VENCIDO'
+          ? 'La API no acepta esta URL del MCP: el entorno de prueba venció.'
+          : 'La API no acepta esta llave o esta URL del MCP.');
       }
       if (e instanceof ErrorFacturaHN && (e.estado === 429 || e.estado === 503)) {
-        throw new ErrorHttp(e.estado, `La API no atiende por ahora (${e.codigo}): ${e.message}`, -32000, { 'retry-after': '30' });
+        throw new ErrorHttp(e.estado, 'La API no atiende por ahora. Espera y reintenta.', -32000, { 'retry-after': '30' });
       }
       throw new ErrorHttp(502, 'No se pudo conectar con la API de factura-hn. Reintenta en unos segundos.');
+    } finally {
+      validaciones--;
+      if (inicial) enVuelo.iniciales--;
+      if (--enVuelo.total === 0) validacionesIp.delete(ip);
+      if (--vigencia.total === 0) validacionesLlave.delete(huella);
     }
-    const { establecimiento, puntoEmision } = s.llave;
-    const rol = s.llave.rol === 'caja' ? 'caja' : 'admin';
-    if (porToken && (rol !== 'caja' || !establecimiento || !puntoEmision)) {
+    // Una caja sin punto de emisión no llega a operar: la API la rechaza (CAJA_SIN_PUNTO).
+    if (porToken && rolYCaja(datos).rol !== 'caja') {
+      // Si la llave cambió de rol con una sesión abierta, la sesión también se retira.
+      vigencia.invalidada = true;
+      retirarLlave(huella);
       throw new ErrorHttp(
         403,
         'Esta URL del MCP es de una llave admin, y la URL del MCP solo puede ser de una llave de caja (no anula ni administra). ' +
           'Revócala y crea otra con: factura-hn-api llave crear <tenant> --rol caja --caja 000-001 --mcp',
       );
     }
-    return { tenant: s.tenant, rol, caja: establecimiento && puntoEmision ? { establecimiento, puntoEmision } : null };
+    return { datos, vigencia };
   }
 
-  async function nuevaSesion(
-    llave: string, huella: string, tenant: string, rol: 'admin' | 'caja', caja: { establecimiento: string; puntoEmision: string } | null, ip: string, direccion: string,
-  ): Promise<StreamableHTTPServerTransport> {
-    // Cupos por llave, por tenant y por dirección: al pasarse, se cierra la sesión más vieja de esa misma llave,
-    // tenant o dirección (los clientes reabren sesión seguido). Así un visitante no llena el cupo global de todos.
-    await hacerLugar((s) => s.huella === huella, porLlave);
-    await hacerLugar((s) => s.tenant === tenant, porTenant);
-    await hacerLugar((s) => s.ip === ip, porIpSesiones);
-    if (sesiones.size >= maxSesiones) {
-      throw new ErrorHttp(503, 'El servidor MCP tiene demasiadas sesiones abiertas. Reintenta en unos minutos.', -32000, { 'retry-after': '60' });
+  function reservarSesion(id: string, nueva: Sesion): void {
+    const sinCupo = () => new ErrorHttp(503, 'El servidor MCP tiene demasiadas sesiones abiertas. Reintenta en unos minutos.', -32000, { 'retry-after': '60' });
+    if (cerrado) throw sinCupo();
+    limpiarVencidas();
+    const abiertas = [...sesiones].sort(([, a], [, b]) => a.ultimoUso - b.ultimoUso);
+    const reemplazos = new Set<string>();
+    const hacerLugar = (coincide: (s: Sesion) => boolean, cupo: number) => {
+      const delCupo = abiertas.filter(([id, s]) => !reemplazos.has(id) && coincide(s));
+      const necesarias = delCupo.length - cupo + 1;
+      if (necesarias <= 0) return true;
+      const elegibles = delCupo.filter(([, s]) => s.inicializada && s.tenant === nueva.tenant);
+      if (elegibles.length < necesarias) return false;
+      for (const [id] of elegibles.slice(0, necesarias)) reemplazos.add(id);
+      return true;
+    };
+    if (!hacerLugar((s) => s.huella === nueva.huella, porLlave) || !hacerLugar((s) => s.tenant === nueva.tenant, porTenant)) throw sinCupo();
+    if (!hacerLugar((s) => s.ip === nueva.ip, porIpSesiones)) {
+      throw new ErrorHttp(429, 'Demasiadas sesiones desde tu dirección. Cierra una sesión o espera y reintenta.', -32000, { 'retry-after': '60' });
     }
+    if (sesiones.size - reemplazos.size >= maxSesiones) throw sinCupo();
+    // No hay esperas entre comprobar todos los cupos, retirar las víctimas y ocupar su lugar.
+    for (const reemplazo of reemplazos) void cerrarSesion(reemplazo);
+    sesiones.set(id, nueva);
+  }
+
+  async function iniciarSesion(req: IncomingMessage, res: ServerResponse, cuerpo: unknown, llave: string, huella: string, datos: SesionApi, ip: string, direccion: string): Promise<void> {
+    const id = randomUUID();
     // Una llave de caja emite en su caja; el punto del servidor es solo el de las llaves sin caja.
+    const { rol, caja } = rolYCaja(datos);
     const punto = caja ?? { establecimiento: o.establecimiento ?? '000', puntoEmision: o.puntoEmision ?? '001' };
     const backend = new BackendApi({ url: urlApi, llave, ...punto, rol, fetch: fetchConCliente(fetchApi, direccion) });
-    const servidor = crearServidorMCP(backend, { maxResultado: o.maxResultado ?? 64 * 1024, remoto: true });
-    const eventos = new EventosEnMemoria(presupuesto, 200, maxBytesSesion);
-    const transporte: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      eventStore: eventos,
-      maxRequestBodySize: maxCuerpo,
-      onsessioninitialized: (id) => {
-        sesiones.set(id, { transporte, eventos, huella, tenant, ip, ultimoUso: Date.now() });
-      },
-      onsessionclosed: (id) => {
-        sesiones.delete(id);
-        eventos.liberar();
-      },
+    const servidor = crearServidorMCP(backend, {
+      maxResultado: o.maxResultado ?? 64 * 1024, permitirEmisionesSinConfirmacion: o.permitirEmisionesSinConfirmacion, remoto: true,
     });
-    transporte.onclose = () => {
-      if (transporte.sessionId) sesiones.delete(transporte.sessionId);
+    const eventos = new EventosEnMemoria(presupuesto, 200, maxBytesSesion);
+    const quitar = () => {
+      sesiones.delete(id);
       eventos.liberar();
     };
-    await servidor.connect(transporte);
-    return transporte;
+    const transporte: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => id,
+      eventStore: eventos,
+      maxRequestBodySize: maxCuerpo,
+      onsessionclosed: quitar,
+    });
+    transporte.onclose = quitar;
+    const nueva: Sesion = {
+      transporte, eventos, huella, tenant: datos.tenant, alcance: alcanceDe(datos), ip, ultimoUso: Date.now(), inicializada: false,
+    };
+    reservarSesion(id, nueva);
+    try {
+      await servidor.connect(transporte);
+      if (sesiones.get(id) !== nueva) throw sinSesion();
+      if (res.destroyed) return;
+      await transporte.handleRequest(req, res, cuerpo);
+      if (transporte.sessionId && res.statusCode === 200) {
+        await finished(res, { cleanup: true });
+        nueva.inicializada = sesiones.get(id) === nueva;
+      }
+    } finally {
+      if (!nueva.inicializada) await cerrarSesion(id);
+    }
+  }
+
+  const sinSesion = () => new ErrorHttp(404, 'La sesión no existe o venció. Inicia una nueva.', -32001);
+
+  function buscarSesion(id: string, huella: string): Sesion {
+    const s = sesiones.get(id);
+    if (!s || s.huella !== huella) throw sinSesion();
+    if (vencida(s, Date.now())) {
+      void cerrarSesion(id);
+      throw sinSesion();
+    }
+    if (!s.transporte.sessionId) throw sinSesion();
+    return s;
+  }
+
+  function retirarLlave(huella: string): void {
+    for (const [id, s] of sesiones) if (s.huella === huella) void cerrarSesion(id);
   }
 
   async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -425,7 +603,7 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
       return;
     }
     if (ruta !== '/mcp' && !ruta.startsWith('/mcp/')) throw new ErrorHttp(404, 'Ruta no encontrada.');
-    const direccion = direccionDelCliente(req, o.proxiesDeConfianza, o.cabeceraIpCliente);
+    const direccion = direccionDelCliente(req, o.proxiesDeConfianza, o.cabeceraIpCliente, o.redesIpCliente);
     const ip = agrupar(direccion);
     const espera = porIp.tomar(ip);
     if (espera) throw new ErrorHttp(429, 'Demasiadas solicitudes desde tu dirección. Espera y reintenta.', -32000, { 'retry-after': String(espera) });
@@ -437,6 +615,8 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
     }
 
     const { llave, porToken } = llaveDe(req, ruta);
+    // El transporte necesita la ruta del recurso, nunca el token legado ni la consulta.
+    req.url = '/mcp';
     const huella = createHash('sha256').update(llave).digest('hex');
     const esperaLlave = porLlaveMinuto.tomar(huella);
     if (esperaLlave) throw new ErrorHttp(429, 'Demasiadas solicitudes con esta llave. Espera y reintenta.', -32000, { 'retry-after': String(esperaLlave) });
@@ -458,9 +638,15 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
     }
 
     if (typeof idSesion === 'string' && idSesion) {
-      const s = sesiones.get(idSesion);
-      // Sesión inexistente, vencida o de otra llave: 404, y el cliente abre una nueva (especificación MCP).
-      if (!s || s.huella !== huella) throw new ErrorHttp(404, 'La sesión no existe o venció. Inicia una nueva.', -32001);
+      const s = buscarSesion(idSesion, huella);
+      const { datos, vigencia } = await validarLlave(llave, huella, ip, direccion, false, porToken);
+      if (vigencia.invalidada || buscarSesion(idSesion, huella) !== s) throw sinSesion();
+      if (s.alcance !== alcanceDe(datos)) {
+        vigencia.invalidada = true;
+        retirarLlave(huella);
+        throw sinSesion();
+      }
+      if (res.destroyed) return;
       s.ultimoUso = Date.now();
       await s.transporte.handleRequest(req, res, cuerpo);
       return;
@@ -468,9 +654,16 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
     if (req.method !== 'POST' || !isInitializeRequest(cuerpo)) {
       throw new ErrorHttp(400, 'Falta la cabecera Mcp-Session-Id: inicia la sesión con initialize.');
     }
-    const { tenant, rol, caja } = await validarLlave(llave, ip, direccion, porToken);
-    const transporte = await nuevaSesion(llave, huella, tenant, rol, caja, ip, direccion);
-    await transporte.handleRequest(req, res, cuerpo);
+    const accept = req.headers.accept ?? '';
+    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
+      throw new ErrorHttp(406, 'Acepta application/json y text/event-stream para iniciar la sesión.');
+    }
+    if (!isJsonContentType(req.headers['content-type'] ?? null)) {
+      throw new ErrorHttp(415, 'Envía el cuerpo de initialize como application/json.');
+    }
+    const { datos, vigencia } = await validarLlave(llave, huella, ip, direccion, true, porToken);
+    if (vigencia.invalidada) throw new ErrorHttp(401, 'La API no acepta esta llave o esta URL del MCP.');
+    if (!res.destroyed) await iniciarSesion(req, res, cuerpo, llave, huella, datos, ip, direccion);
   }
 
   return {
@@ -480,13 +673,15 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
       } catch (e) {
         if (e instanceof ErrorHttp) responderError(res, e.estado, e.message, e.codigo, e.cabeceras);
         else {
-          registrar('MCP remoto: error interno', e);
+          // Un error de Node o del transporte puede incluir la URL o las cabeceras completas.
+          registrar('MCP remoto: error interno');
           responderError(res, 500, 'Error interno del servidor MCP.', -32603);
         }
       }
     },
-    sesiones: () => sesiones.size,
+    sesiones: () => [...sesiones.values()].filter((s) => s.inicializada).length,
     async cerrar() {
+      cerrado = true;
       clearInterval(barrido);
       await Promise.all([...sesiones.keys()].map(cerrarSesion));
     },
@@ -515,10 +710,17 @@ export async function servirMcpHttp(o: OpcionesMcpHttp & { puerto?: number; host
   };
 }
 
-/** Línea del log al arrancar el MCP remoto: dónde escucha, qué rutas acepta y a qué API llama. */
-export function lineaArranqueHttp(o: { host: string; puerto: number; urlApi: string; permitirBearer?: boolean }): string {
-  const rutas = (o.permitirBearer ?? true) ? 'rutas /mcp/<token> y /mcp (Bearer)' : 'ruta /mcp/<token> (solo URL)';
-  return `factura-hn MCP remoto: escucha en ${o.host}:${o.puerto}, ${rutas}; API en ${o.urlApi}.`;
+/**
+ * Línea del log al arrancar el MCP remoto: el puerto y qué rutas acepta. No lleva la dirección de la API ni la de
+ * escucha (el log puede terminar en un sistema de terceros).
+ */
+export function lineaArranqueHttp(o: { puerto: number; permitirBearer?: boolean; permitirUrlLegada?: boolean }): string {
+  const bearer = o.permitirBearer ?? true;
+  const legada = o.permitirUrlLegada ?? !bearer;
+  const rutas = bearer
+    ? legada ? 'rutas /mcp (Bearer) y /mcp/<token> (URL legada)' : 'ruta /mcp (Bearer)'
+    : legada ? 'ruta /mcp/<token> (solo URL)' : 'sin rutas del MCP (revisa FHN_MCP_SOLO_URL y FHN_MCP_URL_LEGADA)';
+  return `factura-hn MCP remoto: escucha en el puerto ${o.puerto}, ${rutas}.`;
 }
 
 /** Lee la configuración del MCP remoto de las variables de entorno (ver el README). */
@@ -541,6 +743,13 @@ export function opcionesMcpHttpDesdeEntorno(env: NodeJS.ProcessEnv): OpcionesMcp
   }
   const cabecera = env.FHN_IP_CLIENTE_CABECERA?.trim().toLowerCase() || undefined;
   if (cabecera && !/^[a-z0-9-]{1,64}$/.test(cabecera)) throw new Error('FHN_IP_CLIENTE_CABECERA debe ser el nombre de una cabecera, p. ej. X-Real-IP.');
+  const redesIpCliente = leerRedesIpCliente(env.FHN_IP_CLIENTE_REDES);
+  if (cabecera && !redesIpCliente.length) {
+    console.warn(
+      `AVISO: FHN_IP_CLIENTE_CABECERA=${cabecera} sin FHN_IP_CLIENTE_REDES: la cabecera se ignora y la ` +
+        'dirección del cliente es la del socket (todos los visitantes detrás del proxy comparten cupo).',
+    );
+  }
   const origenes = env.FHN_MCP_ORIGENES?.trim() ? env.FHN_MCP_ORIGENES.split(',').map((s) => s.trim()).filter(Boolean) : [...ORIGENES_MCP_POR_DEFECTO];
   if (origenes.some((x) => x === '*' || !/^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(x))) {
     throw new Error('FHN_MCP_ORIGENES: cada origen va como https://sitio.ejemplo, sin ruta ni «*».');
@@ -553,12 +762,16 @@ export function opcionesMcpHttpDesdeEntorno(env: NodeJS.ProcessEnv): OpcionesMcp
     puntoEmision: env.FHN_PUNTO || '001',
     proxiesDeConfianza: proxies,
     cabeceraIpCliente: cabecera,
+    redesIpCliente,
     origenes,
     maxSesiones: entero('FHN_MCP_MAX_SESIONES', 100, 1, 100_000),
     sesionesPorLlave: entero('FHN_MCP_SESIONES_POR_LLAVE', 3, 1, 100),
     sesionesPorTenant: entero('FHN_MCP_SESIONES_POR_TENANT', 3, 1, 100),
     sesionesPorIp: entero('FHN_MCP_SESIONES_POR_IP', 6, 1, 1000),
     rechazosPorMinutoIp: entero('FHN_MCP_RECHAZOS_POR_MINUTO_IP', 10, 1, 10_000),
+    maxValidaciones: entero('FHN_MCP_MAX_VALIDACIONES', 32, 1, 100_000),
+    validacionesPorIp: entero('FHN_MCP_VALIDACIONES_POR_IP', 4, 1, 10_000),
+    validacionTimeoutMs: entero('FHN_MCP_VALIDACION_TIMEOUT_MS', 5_000, 1, 60_000),
     maxBytesEventosSesion: entero('FHN_MCP_MAX_BYTES_EVENTOS_SESION', 1024 * 1024, 64 * 1024, 64 * 1024 * 1024),
     maxBytesEventos: entero('FHN_MCP_MAX_BYTES_EVENTOS', 64 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
     sesionInactivaMs: entero('FHN_MCP_SESION_INACTIVA_MIN', 15, 1, 24 * 60) * 60_000,
@@ -567,5 +780,7 @@ export function opcionesMcpHttpDesdeEntorno(env: NodeJS.ProcessEnv): OpcionesMcp
     maxCuerpo: entero('FHN_MCP_MAX_CUERPO', 64 * 1024, 1024, 4 * 1024 * 1024),
     maxResultado: entero('FHN_MCP_MAX_RESULTADO', 64 * 1024, 4 * 1024, 4 * 1024 * 1024),
     permitirBearer: env.FHN_MCP_SOLO_URL !== '1',
+    permitirUrlLegada: env.FHN_MCP_URL_LEGADA === '1' || env.FHN_MCP_SOLO_URL === '1',
+    permitirEmisionesSinConfirmacion: env.FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION === '1',
   };
 }

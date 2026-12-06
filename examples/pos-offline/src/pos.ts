@@ -52,6 +52,28 @@ export interface Venta {
   imprimirCajero?: boolean;
 }
 
+type EnviarAviso = (aviso: { id: number; evento: string; documento: DocumentoFiscal }) => Promise<void>;
+
+export function prepararEnvio(url: string, permitirHTTPPrueba = false): EnviarAviso {
+  const destino = new URL(url);
+  const httpDePrueba = permitirHTTPPrueba && destino.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(destino.hostname);
+  if ((destino.protocol !== 'https:' && !httpDePrueba) || destino.username || destino.password || destino.hash) {
+    throw new Error('POS_SINCRONIZAR_URL debe usar HTTPS y no incluir credenciales ni fragmentos.');
+  }
+  return async (aviso) => {
+    if (httpDePrueba && aviso.documento.modo !== 'prueba') throw new Error('HTTP en loopback solo admite documentos de prueba.');
+    const r = await fetch(destino, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(aviso),
+      signal: AbortSignal.timeout(10_000),
+    });
+    void r.body?.cancel().catch(() => undefined);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  };
+}
+
 const CLAVE = /^[A-Za-z0-9-]{8,64}$/;
 
 /** Huella de la venta: la misma clave con otra venta es un conflicto, no un reintento. */
@@ -68,9 +90,21 @@ export function crearPOS(o: OpcionesPOS) {
   o.db.exec(`
     CREATE TABLE IF NOT EXISTS pos_ventas (clave TEXT PRIMARY KEY, numero TEXT NOT NULL, huella TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS pos_salida (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, evento TEXT NOT NULL, numero TEXT NOT NULL, enviado INTEGER NOT NULL DEFAULT 0
+      id INTEGER PRIMARY KEY AUTOINCREMENT, evento TEXT NOT NULL, numero TEXT NOT NULL, enviado INTEGER NOT NULL DEFAULT 0,
+      documento TEXT
     );`);
-  const encolar = (evento: string, numero: string) => o.db.prepare('INSERT INTO pos_salida (evento, numero) VALUES (?, ?)').run(evento, numero);
+  // Las bases anteriores conservan sus ids y marcas de entrega. El NULL indica una fila anterior a las instantáneas.
+  o.db.exec('BEGIN IMMEDIATE');
+  try {
+    const columnas = o.db.prepare('PRAGMA table_info(pos_salida)').all() as { name: string }[];
+    if (!columnas.some((c) => c.name === 'documento')) o.db.exec('ALTER TABLE pos_salida ADD COLUMN documento TEXT');
+    o.db.exec('COMMIT');
+  } catch (e) {
+    o.db.exec('ROLLBACK');
+    throw e;
+  }
+  const encolar = (evento: string, doc: DocumentoFiscal) =>
+    o.db.prepare('INSERT INTO pos_salida (evento, numero, documento) VALUES (?, ?, ?)').run(evento, doc.numero, JSON.stringify(doc));
   const actor = `caja:${o.establecimiento}-${o.puntoEmision}`;
   const config = { almacen, establecimiento: o.establecimiento, puntoEmision: o.puntoEmision, opciones: { reloj: o.reloj }, actor };
 
@@ -101,7 +135,7 @@ export function crearPOS(o: OpcionesPOS) {
         operador: cajero,
         alEmitir: async (d) => {
           o.db.prepare('INSERT INTO pos_ventas (clave, numero, huella) VALUES (?, ?, ?)').run(clave, d.numero, huella);
-          encolar('documento.emitido', d.numero);
+          encolar('documento.emitido', d);
         },
       },
     );
@@ -111,7 +145,7 @@ export function crearPOS(o: OpcionesPOS) {
   /** Anulación (Art. 41): el documento conserva su número y queda marcado ANULADO. */
   async function anularVenta(numero: string, motivo: string, cajero?: string): Promise<DocumentoFiscal> {
     return anular(numero, {
-      almacen, motivo, reloj: o.reloj, actor, operador: cajero?.trim() || undefined, alAnular: async (d) => void encolar('documento.anulado', d.numero),
+      almacen, motivo, reloj: o.reloj, actor, operador: cajero?.trim() || undefined, alAnular: async (d) => void encolar('documento.anulado', d),
     });
   }
 
@@ -134,7 +168,7 @@ export function crearPOS(o: OpcionesPOS) {
    * próxima vuelta. Devuelve cuántos se enviaron. El destino debe tolerar repetidos (usa `id`).
    */
   let sincronizando = false;
-  async function sincronizar(enviar: (aviso: { id: number; evento: string; documento: DocumentoFiscal }) => Promise<void>): Promise<number> {
+  async function sincronizar(enviar: EnviarAviso): Promise<number> {
     // Una vuelta a la vez: si la anterior sigue enviando, esta no hace nada.
     if (sincronizando) return 0;
     sincronizando = true;
@@ -145,16 +179,31 @@ export function crearPOS(o: OpcionesPOS) {
     }
   }
 
-  async function sincronizarUnaVez(enviar: (aviso: { id: number; evento: string; documento: DocumentoFiscal }) => Promise<void>): Promise<number> {
-    const pendientes = o.db.prepare('SELECT id, evento, numero FROM pos_salida WHERE enviado = 0 ORDER BY id').all() as { id: number; evento: string; numero: string }[];
+  async function sincronizarUnaVez(enviar: EnviarAviso): Promise<number> {
+    const pendientes = await almacen.transaccion(async () =>
+      o.db.prepare('SELECT id, evento, numero, documento FROM pos_salida WHERE enviado = 0 ORDER BY id').all() as
+        { id: number; evento: string; numero: string; documento: string | null }[],
+    );
     let n = 0;
     for (const p of pendientes) {
       try {
-        await enviar({ id: p.id, evento: p.evento, documento: (await documento(p.numero))! });
+        const instantanea = p.documento ?? await almacen.transaccion(async (tx) => {
+          const guardada = (o.db.prepare('SELECT documento FROM pos_salida WHERE id = ?').get(p.id) as { documento: string | null }).documento;
+          if (guardada !== null) return guardada;
+          const doc = await tx.buscarDocumento(p.numero);
+          if (!doc) throw new Error('Falta el documento de la cola.');
+          // Al anular, el SDK solo cambia estado y anulacion. Recupera el estado que tenía en este evento.
+          const datos = JSON.stringify(p.evento === 'documento.emitido' ? { ...doc, estado: 'EMITIDO', anulacion: undefined } : doc);
+          o.db.prepare('UPDATE pos_salida SET documento = ? WHERE id = ?').run(datos, p.id);
+          return datos;
+        });
+        await enviar({ id: p.id, evento: p.evento, documento: JSON.parse(instantanea) as DocumentoFiscal });
+        await almacen.transaccion(async () => {
+          o.db.prepare('UPDATE pos_salida SET enviado = 1 WHERE id = ?').run(p.id);
+        });
       } catch {
         break;
       }
-      o.db.prepare('UPDATE pos_salida SET enviado = 1 WHERE id = ?').run(p.id);
       n++;
     }
     return n;

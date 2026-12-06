@@ -64,7 +64,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Autorizaciones registradas */
+        /** Autorizaciones registradas (paginadas) */
         get: operations["listarAutorizaciones"];
         put?: never;
         /**
@@ -274,7 +274,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Llaves del tenant (sin secretos) */
+        /** Llaves del tenant (sin secretos, paginadas) */
         get: operations["listarLlaves"];
         put?: never;
         /** Crea una llave (la llave completa se muestra solo esta vez) */
@@ -309,7 +309,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Webhooks del tenant */
+        /** Webhooks del tenant (paginados) */
         get: operations["listarWebhooks"];
         put?: never;
         /**
@@ -371,7 +371,7 @@ export interface paths {
         put?: never;
         /**
          * Vuelve a poner una entrega en la cola
-         * @description Una entrega `FALLIDA` o `ENTREGADA` vuelve a `PENDIENTE` con el calendario de reintentos completo (unos 3 días) y sale en segundos, con el mismo `id`: el receptor la descarta si ya la procesó. Una `PENDIENTE` se adelanta a ahora y conserva sus intentos. 409 `WEBHOOK_INACTIVO` si el webhook está desactivado; 409 `ENTREGA_VENCIDA` si es una de `autorizacion.*` cuyo cuerpo ya se vació por retención (las de `documento.*` y `webhook.prueba` se borran: 404); 409 `LIMITE_PRUEBAS` si es una prueba y el webhook ya tiene 5 pendientes.
+         * @description Una entrega `FALLIDA` o `ENTREGADA` vuelve a `PENDIENTE` con el calendario de reintentos completo (unos 3 días) y sale en segundos, con el mismo `id`: el receptor la descarta si ya la procesó. Una `PENDIENTE` conserva sus intentos y se adelanta si el worker no la tiene arrendada. 409 `WEBHOOK_INACTIVO` si el webhook está desactivado; 409 `ENTREGA_VENCIDA` si es una de `autorizacion.*` cuyo cuerpo ya se vació por retención (las de `documento.*` y `webhook.prueba` se borran: 404); 409 `LIMITE_PRUEBAS` si es una prueba y el webhook ya tiene 5 pendientes.
          */
         post: operations["reenviarEntregaWebhook"];
         delete?: never;
@@ -1484,14 +1484,19 @@ export interface operations {
     };
     listarAutorizaciones: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Elementos por página (1-500). Por defecto 100. */
+                limite?: number;
+                /** @description El valor `siguiente` de la página anterior. */
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Lista */
+            /** @description Una página */
             200: {
                 headers: {
                     "Solicitud-Id": components["headers"]["Solicitud-Id"];
@@ -1509,6 +1514,20 @@ export interface operations {
                         /** @description Cursor para la página siguiente (parámetro `cursor`); null en la última. */
                         siguiente: string | null;
                     };
+                };
+            };
+            /** @description Solicitud mal formada: forma, parámetros, cabeceras o JSON */
+            400: {
+                headers: {
+                    "Solicitud-Id": components["headers"]["Solicitud-Id"];
+                    "FacturaHN-Version": components["headers"]["FacturaHN-Version"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    RateLimit: components["headers"]["RateLimit"];
+                    "FacturaHN-Modo": components["headers"]["FacturaHN-Modo"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description Falta la llave de API o no es válida */
@@ -3210,14 +3229,19 @@ export interface operations {
     };
     listarLlaves: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Elementos por página (1-500). Por defecto 100. */
+                limite?: number;
+                /** @description El valor `siguiente` de la página anterior. */
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Lista */
+            /** @description Una página */
             200: {
                 headers: {
                     "Solicitud-Id": components["headers"]["Solicitud-Id"];
@@ -3235,6 +3259,20 @@ export interface operations {
                         /** @description Cursor para la página siguiente (parámetro `cursor`); null en la última. */
                         siguiente: string | null;
                     };
+                };
+            };
+            /** @description Solicitud mal formada: forma, parámetros, cabeceras o JSON */
+            400: {
+                headers: {
+                    "Solicitud-Id": components["headers"]["Solicitud-Id"];
+                    "FacturaHN-Version": components["headers"]["FacturaHN-Version"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    RateLimit: components["headers"]["RateLimit"];
+                    "FacturaHN-Modo": components["headers"]["FacturaHN-Modo"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description Falta la llave de API o no es válida */
@@ -3362,6 +3400,20 @@ export interface operations {
             };
             /** @description La llave no tiene permiso */
             403: {
+                headers: {
+                    "Solicitud-Id": components["headers"]["Solicitud-Id"];
+                    "FacturaHN-Version": components["headers"]["FacturaHN-Version"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    RateLimit: components["headers"]["RateLimit"];
+                    "FacturaHN-Modo": components["headers"]["FacturaHN-Modo"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Límite de llaves activas (LIMITE_LLAVES) */
+            409: {
                 headers: {
                     "Solicitud-Id": components["headers"]["Solicitud-Id"];
                     "FacturaHN-Version": components["headers"]["FacturaHN-Version"];
@@ -3596,14 +3648,19 @@ export interface operations {
     };
     listarWebhooks: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Elementos por página (1-500). Por defecto 100. */
+                limite?: number;
+                /** @description El valor `siguiente` de la página anterior. */
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Lista */
+            /** @description Una página */
             200: {
                 headers: {
                     "Solicitud-Id": components["headers"]["Solicitud-Id"];
@@ -3621,6 +3678,20 @@ export interface operations {
                         /** @description Cursor para la página siguiente (parámetro `cursor`); null en la última. */
                         siguiente: string | null;
                     };
+                };
+            };
+            /** @description Solicitud mal formada: forma, parámetros, cabeceras o JSON */
+            400: {
+                headers: {
+                    "Solicitud-Id": components["headers"]["Solicitud-Id"];
+                    "FacturaHN-Version": components["headers"]["FacturaHN-Version"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    RateLimit: components["headers"]["RateLimit"];
+                    "FacturaHN-Modo": components["headers"]["FacturaHN-Modo"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description Falta la llave de API o no es válida */

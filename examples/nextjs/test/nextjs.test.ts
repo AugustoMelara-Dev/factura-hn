@@ -3,12 +3,16 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { crearApp, crearTenant, firmar, migrarApi } from '@factura-hn/api';
 import { crearCliente } from '@factura-hn/cliente';
+import { crearRegistroAvisos } from '../../avisos';
+import { urlApi } from '../../url-api';
+import { emitirVenta } from '../app/acciones';
+import { GET as descargarPDF } from '../app/facturas/[numero]/route';
 import { POST as webhook } from '../app/api/webhooks/factura-hn/route';
 import { enlacePDF, firmaValida } from '../lib/enlaces';
-import { fhn } from '../lib/fhn';
+import { fhnDePrueba } from '../lib/fhn';
 import { facturarVenta } from '../lib/ventas';
 
 describe('server-only', () => {
@@ -29,12 +33,12 @@ describe('server-only', () => {
 });
 
 describe('variables que faltan', () => {
-  it('el error dice el comando que las crea', () => {
+  it('el error dice el comando que las crea', async () => {
     const antes = { llave: process.env.FHN_LLAVE, secreto: process.env.FHN_SECRETO_ENLACES };
     delete process.env.FHN_LLAVE;
     delete process.env.FHN_SECRETO_ENLACES;
     try {
-      expect(() => fhn()).toThrow('docker compose exec -T api factura-hn-api demo llave --solo-llave');
+      await expect(fhnDePrueba()).rejects.toThrow('docker compose exec -T api factura-hn-api demo llave --solo-llave');
       expect(() => enlacePDF('000-001-01-00000001')).toThrow('crypto.randomUUID()+crypto.randomUUID()');
     } finally {
       if (antes.llave !== undefined) process.env.FHN_LLAVE = antes.llave;
@@ -43,7 +47,43 @@ describe('variables que faltan', () => {
   });
 });
 
+it('la server action no emite si no se puede verificar el modo de prueba', async () => {
+  const datos = new FormData();
+  datos.set('clave', 'venta-prueba-1');
+  const llamadas: string[] = [];
+  vi.stubEnv('FHN_API_URL', 'https://api.example');
+  vi.stubEnv('FHN_LLAVE', 'fhn_test_solo-prueba');
+  vi.stubGlobal('fetch', async (req: Request) => {
+    llamadas.push(`${req.method} ${new URL(req.url).pathname}`);
+    return Response.json({ sesion: { modoTenant: 'produccion' } });
+  });
+  try {
+    expect(await emitirVenta({ tipo: 'inicial' }, datos)).toMatchObject({ tipo: 'error', clave: 'venta-prueba-1' });
+    expect(llamadas).toEqual(['GET /v1/sesion']);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
 describe('route handler de webhooks', () => {
+  it('conserva los ids vigentes al llenarse y admite entregas nuevas tras el vencimiento', async () => {
+    const procesar = crearRegistroAvisos(1, 60_000);
+    const efecto = vi.fn();
+    vi.useFakeTimers();
+    try {
+      expect(await procesar('primero', efecto)).toBe(true);
+      expect(await procesar('segundo', efecto)).toBe(false);
+      expect(await procesar('primero', efecto)).toBe(true);
+      expect(efecto).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(60_000);
+      expect(await procesar('segundo', efecto)).toBe(true);
+      expect(efecto).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('204 con firma válida, 400 sin ella o con otro secreto', async () => {
     process.env.FHN_SECRETO_WEBHOOK = 'secreto-next';
     const cuerpo = JSON.stringify({ id: '5', evento: 'documento.emitido', creado: new Date().toISOString(), datos: {} });
@@ -57,6 +97,71 @@ describe('route handler de webhooks', () => {
     expect((await pedir(firmar(['secreto-next', 'secreto-viejo'], cuerpo, t))).status).toBe(204);
     expect((await pedir(firmar(['secreto-viejo', 'otro'], cuerpo, t))).status).toBe(400);
   });
+
+  it('rechaza el cuerpo grande o malformado', async () => {
+    const secreto = 'secreto-next';
+    vi.stubEnv('FHN_SECRETO_WEBHOOK', secreto);
+    const t = Math.floor(Date.now() / 1000);
+    const pedir = (body: string) => webhook(new Request('http://x/api/webhooks/factura-hn', {
+      method: 'POST', body, headers: { 'x-facturahn-firma': firmar(secreto, body, t) },
+    }));
+    try {
+      expect((await pedir('á'.repeat(256 * 1024))).status).toBe(413);
+      expect((await pedir('{')).status).toBe(400);
+      expect((await pedir('{"id":null}')).status).toBe(400);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('dos entregas firmadas del mismo aviso comparten un solo efecto', async () => {
+    const secreto = randomUUID();
+    vi.stubEnv('FHN_SECRETO_WEBHOOK', secreto);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const body = JSON.stringify({ id: randomUUID(), evento: 'webhook.prueba', creado: new Date().toISOString(), datos: {} });
+      const headers = { 'x-facturahn-firma': firmar(secreto, body, Math.floor(Date.now() / 1000)) };
+      const enviar = () => webhook(new Request('http://localhost/api/webhooks/factura-hn', { method: 'POST', headers, body }));
+      expect((await Promise.all([enviar(), enviar()])).map((r) => r.status)).toEqual([204, 204]);
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+it('la URL de caja conserva el prefijo HTTPS y limita HTTP al equipo local', () => {
+  expect(urlApi()).toBe('http://127.0.0.1:8787');
+  expect(urlApi('http://[::1]:8787/')).toBe('http://[::1]:8787');
+  expect(urlApi('https://api.example/facturacion/')).toBe('https://api.example/facturacion');
+  expect(() => urlApi('http://api.example')).toThrow('FHN_API_URL');
+});
+
+it('sirve el PDF firmado con la misma llave de prueba y el destino verificado', async () => {
+  const llave = `fhn_test_${randomUUID()}`;
+  const numero = '000-001-01-00000001';
+  vi.stubEnv('FHN_LLAVE', llave);
+  vi.stubEnv('FHN_SECRETO_ENLACES', randomUUID());
+  vi.stubEnv('FHN_API_URL', 'https://api.example/fhn/');
+  const rutas: string[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, opciones?: RequestInit) => {
+    const req = new Request(input, opciones);
+    expect(req.headers.get('authorization')).toBe(`Bearer ${llave}`);
+    expect(req.redirect).toBe('error');
+    rutas.push(req.url);
+    if (req.url.endsWith('/sesion')) return Response.json({ sesion: { modoTenant: 'prueba' } });
+    return new Response('%PDF-prueba');
+  });
+  try {
+    const respuesta = await descargarPDF(new Request(new URL(enlacePDF(numero), 'http://localhost')), { params: Promise.resolve({ numero }) });
+    expect(respuesta.status).toBe(200);
+    expect(await respuesta.text()).toBe('%PDF-prueba');
+    expect(rutas).toEqual(['https://api.example/fhn/v1/sesion', `https://api.example/fhn/v1/documentos/${numero}.pdf`]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
 });
 
 const URL_PG = process.env.FHN_PG_URL;
@@ -105,10 +210,18 @@ describe.skipIf(!URL_PG)('server action contra la API', () => {
 
     // El PDF solo sale con el enlace firmado de esa factura.
     const pdf = r1.tipo === 'emitida' ? r1.pdf : '';
-    const firma = new URL(pdf, 'http://x').searchParams.get('firma');
-    expect(firmaValida('000-001-01-00000001', firma)).toBe(true);
-    expect(firmaValida('000-001-01-00000002', firma)).toBe(false);
-    expect(firmaValida('000-001-01-00000001', null)).toBe(false);
+    const enlace = new URL(pdf, 'http://x');
+    const firma = enlace.searchParams.get('firma');
+    const exp = enlace.searchParams.get('exp');
+    expect(firma).toMatch(/^[A-Za-z0-9_-]+$/); // base64url, sin + / = que rompan la URL
+    expect(exp).toMatch(/^\d+$/);
+    expect(firmaValida('000-001-01-00000001', firma, exp)).toBe(true);
+    expect(firmaValida('000-001-01-00000002', firma, exp)).toBe(false);
+    expect(firmaValida('000-001-01-00000001', null, exp)).toBe(false);
+    expect(firmaValida('000-001-01-00000001', firma, null)).toBe(false);
+    // Vencido, o con un exp distinto al firmado: no vale.
+    expect(firmaValida('000-001-01-00000001', firma, String(Number(exp) - 1))).toBe(false);
+    expect(firmaValida('000-001-01-00000001', firma, String(Number(exp) + 60_000))).toBe(false);
 
     // Quién atiende va a la bitácora; impreso solo si se marca.
     const r4 = await facturarVenta(fhn, formulario({ ...venta, clave: 'clave-cajero-1', operador: 'Rosa Mejía', imprimirOperador: 'on' }), nueva);

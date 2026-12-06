@@ -7,7 +7,7 @@ meta {
 post {
   url: {{baseUrl}}/v1/documentos
   body: json
-  auth: inherit
+  auth: none
 }
 
 headers {
@@ -29,8 +29,30 @@ body:json {
   }
 }
 
+settings {
+  followRedirects: false
+}
+
+script:pre-request {
+  bru.deleteVar("numero");
+  bru.deleteVar("enlacePdf");
+  const llave = bru.interpolate("{{llave}}");
+  const base = bru.interpolate("{{baseUrl}}").replace(/\/+$/, "");
+  const mensaje = "Emisión cancelada: la sesión debe confirmar un tenant de prueba habilitado para emitir.";
+  try {
+    if (!/^fhn_test_[A-Za-z0-9_-]+$/.test(llave)) throw new Error(mensaje);
+    const autorizacion = { Authorization: "Bearer " + llave };
+    const r = await bru.sendRequest({ method: "GET", url: base + "/v1/sesion", headers: autorizacion, timeout: 5000, maxRedirects: 0 });
+    if (r.status !== 200 || r.data?.sesion?.modoTenant !== "prueba" || r.data.sesion.puedeEmitir !== true) throw new Error(mensaje);
+    req.setUrl(base + "/v1/documentos");
+    req.setHeader("Authorization", autorizacion.Authorization);
+  } catch {
+    throw new Error(mensaje);
+  }
+}
+
 script:post-response {
-  if (res.status === 201) {
+  if (res.status === 201 && res.body.documento.modo === "prueba") {
     bru.setVar("numero", res.body.documento.numero);
     bru.setVar("enlacePdf", res.body.enlaces.pdf);
   }
@@ -52,5 +74,5 @@ tests {
 }
 
 docs {
-  Emite la factura de `packages/api/ejemplos/factura.json`. La Idempotency-Key la pone el script previo de la colección (una nueva por envío). En tu sistema, la clave es el id de la venta: un reintento con la misma clave devuelve la misma factura.
+  Emite la factura de `packages/api/ejemplos/factura.json` solo si `GET /v1/sesion` confirma `modoTenant: prueba` y `puedeEmitir: true` con la misma llave `fhn_test_`. La Idempotency-Key la pone el script previo de la colección (una nueva por envío). En tu sistema, la clave es el id de la venta: un reintento con la misma clave devuelve la misma factura.
 }

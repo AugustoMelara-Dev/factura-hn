@@ -93,7 +93,7 @@ function potencia10(n: number): bigint {
  * nunca para montos (un monto negativo empieza con `-`).
  */
 export function textoSeguroCSV(s: string): string {
-  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /^(?:[\t\r\n]|\s*[=+\-@＝＋－＠])/.test(s) ? `'${s}` : s;
 }
 
 /**

@@ -152,11 +152,11 @@ En modo de prueba, sin base de datos, en un proyecto de `create-next-app` con el
 3. Crea `app/factura/route.ts`:
 
    ```ts
-   // app/factura/route.ts: cada visita emite la siguiente factura de prueba y la devuelve como HTML.
+   // app/factura/route.ts: cada POST emite la siguiente factura de prueba y la devuelve como HTML.
    import { renderizarHTML } from 'factura-hn';
    import { facturador } from '@/lib/facturador';
 
-   export async function GET() {
+   export async function POST() {
      const caja = await facturador;
      // Sin `cliente`, el documento va a CONSUMIDOR FINAL.
      const factura = await caja.emitir({
@@ -167,10 +167,10 @@ En modo de prueba, sin base de datos, en un proyecto de `create-next-app` con el
    }
    ```
 
-4. `npm run dev` y abre `http://localhost:3000/factura`.
+4. Ejecuta `npm run dev`, luego `curl -X POST http://localhost:3000/factura -o factura.html` y abre `factura.html`.
 
 **Qué verás:** la factura `000-001-01-00000001` con la venta de `emitir.mjs`, 2 × L 115.00 con ISV incluido
-(subtotal L 200.00, ISV L 30.00, total L 230.00), y la leyenda de prueba. Cada recarga emite el número siguiente. El almacén es de memoria: la
+(subtotal L 200.00, ISV L 30.00, total L 230.00), y la leyenda de prueba. Cada POST emite el número siguiente. El almacén es de memoria: la
 numeración vuelve a empezar al reiniciar el servidor.
 
 ## Siguientes pasos

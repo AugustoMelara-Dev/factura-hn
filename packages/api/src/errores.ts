@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import type { Problema } from 'factura-hn';
 
 /** Error con estado HTTP y código estable. El mensaje se muestra al cliente: nunca lleva datos internos. */
@@ -89,6 +89,9 @@ export function soluciones({ consola, modo, hayDemo = false }: ContextoGuia): Re
     DEMASIADAS_SOLICITUDES:
       'Espera los segundos de la cabecera Retry-After y reintenta (al emitir, con la misma Idempotency-Key). ' +
       'Si pasa seguido, reparte las solicitudes en el tiempo.',
+    PDF_SATURADO:
+      'Hay demasiadas representaciones impresas (PDF) en curso en este proceso. Espera los segundos de Retry-After ' +
+      'y reintenta; si pasa seguido, pide los PDF de a uno o divide las solicitudes.',
     LIMITE_SOLICITUDES: 'Ya hay reportes en curso: espera a que terminen y reintenta después de Retry-After. Si un período tarda, divídelo.',
     LIMITE_MENSUAL: 'Se alcanzó el límite de documentos del mes del tenant. Se reinicia el primer día del mes siguiente; pide al operador que lo suba.',
     TENANT_FUERA_DEL_MODO_LOCAL:
@@ -96,8 +99,12 @@ export function soluciones({ consola, modo, hayDemo = false }: ContextoGuia): Re
       'arrancarlo con FHN_MODO=alojado (y FHN_CLAVE_CIFRADO).',
     SOLO_ADMIN: 'Esta operación requiere una llave con rol admin. Las llaves de caja solo emiten y consultan; `GET /v1/sesion` dice el rol de tu llave.',
     CAJA_SIN_PUNTO:
-      'Crea una llave de caja atada a su punto de emisión (`POST /v1/llaves` con `rol: "caja"`, `establecimiento` y `puntoEmision`) y revoca esta.',
-    CAJA_NO_AUTORIZADA: 'Quita `establecimiento` y `puntoEmision` del cuerpo (la llave usa su caja) o usa la llave de la otra caja.',
+      'Crea una llave de caja atada a su punto de emisión (`POST /v1/llaves` con `rol: "caja"`, `establecimiento` y `puntoEmision`) y revoca esta. También hace falta para consultar documentos y autorizaciones de la caja.',
+    CAJA_NO_AUTORIZADA:
+      'Quita `establecimiento` y `puntoEmision` del cuerpo (la llave usa su caja) o usa la llave de la otra caja. Una caja solo consulta documentos y autorizaciones de su punto.',
+    CAJA_REFERENCIA_OTRO_PUNTO:
+      'Una llave de caja solo puede referenciar en una nota un documento de su propio punto. Usa una llave admin para una nota sobre otro punto.',
+    LIMITE_LLAVES: 'Ya hay 100 llaves activas en el tenant. Revoca una llave que no uses y vuelve a intentar.',
     PUNTO_EMISION_REQUERIDO: 'Indica `establecimiento` y `puntoEmision` en el cuerpo, o emite con una llave de caja, que ya trae su punto.',
     SIN_EMISOR: 'Registra el emisor con una llave admin: `POST /v1/emisores` con los datos del obligado tributario.',
     SIN_AUTORIZACION:
@@ -296,8 +303,8 @@ interface SolicitudConDireccion {
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-/** Los 8 grupos de una IPv6 (con la IPv4 final, si la trae, en los dos últimos), o null si no es válida. */
-function gruposIpv6(v: string): number[] | null {
+/** Los 8 grupos de una IPv6 en minúsculas y sin zona (la IPv4 final, si la trae, en los dos últimos), o null. */
+export function gruposIpv6(v: string): number[] | null {
   let texto = v;
   const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(texto);
   if (v4) {
@@ -350,30 +357,35 @@ export function agrupar(ip: string): string {
  */
 export type ProxiesDeConfianza = number | readonly string[];
 
-/** Valor numérico de una dirección (IPv4 de 32 bits, IPv6 de 128), o null si no es una dirección. */
-function valorIp(ip: string): { bits: 32 | 128; valor: bigint } | null {
-  const n = normalizarIp(ip);
-  const v4 = IPV4.exec(n);
-  if (v4) {
-    const o = v4.slice(1).map(Number);
-    return o.some((x) => x > 255) ? null : { bits: 32, valor: o.reduce((a, x) => (a << 8n) | BigInt(x), 0n) };
-  }
-  const g = gruposIpv6(n);
-  return g ? { bits: 128, valor: g.reduce((a, x) => (a << 16n) | BigInt(x), 0n) } : null;
-}
+/** Familia de una dirección ya normalizada, como la nombra `BlockList`, o undefined si no es una dirección. */
+const familiaDe = (ip: string) => ({ 4: 'ipv4', 6: 'ipv6' } as const)[isIP(ip) as 4 | 6];
 
 /** Un rango CIDR (`dirección/prefijo`) válido, o null. Un prefijo 0 (todas las direcciones) no se admite. */
-function leerRango(texto: string): { bits: 32 | 128; red: bigint; prefijo: number } | null {
+function leerRango(texto: string): { red: string; prefijo: number; familia: 'ipv4' | 'ipv6' } | null {
   const m = /^\[?([^\]/]+)\]?\/(\d{1,3})$/.exec(texto.trim());
   if (!m || isIP(m[1]!) === 0) return null;
-  const ip = valorIp(m[1]!);
+  const red = normalizarIp(m[1]!);
+  const familia = familiaDe(red);
   const prefijo = Number(m[2]);
-  if (!ip || prefijo < 1 || prefijo > ip.bits) return null;
-  const mascara = ((1n << BigInt(prefijo)) - 1n) << BigInt(ip.bits - prefijo);
-  return { bits: ip.bits, red: ip.valor & mascara, prefijo };
+  return familia && prefijo >= 1 && prefijo <= (familia === 'ipv4' ? 32 : 128) ? { red, prefijo, familia } : null;
 }
 
 const esRango = (s: string) => s.includes('/');
+
+/**
+ * Lee `FHN_IP_CLIENTE_REDES`: direcciones o rangos CIDR de los proxies cuyo `FHN_IP_CLIENTE_CABECERA` se cree.
+ * Vacío es una lista vacía: sin redes de confianza, la cabecera no se usa.
+ */
+export function leerRedesDeConfianza(texto: string | undefined): readonly string[] {
+  const t = (texto ?? '').trim();
+  if (!t) return [];
+  const lista = t.split(',').map((s) => s.trim()).filter(Boolean);
+  const malas = lista.filter((s) => (esRango(s) ? leerRango(s) === null : isIP(s.replace(/^\[|\]$/g, '')) === 0));
+  if (!lista.length || malas.length) {
+    throw new Error(`FHN_IP_CLIENTE_REDES debe ser una lista de direcciones o rangos CIDR (no "${t}").`);
+  }
+  return lista;
+}
 
 /** Lee `FHN_PROXIES_DE_CONFIANZA`: vacío es 0; un número de saltos; o direcciones y rangos CIDR separados por comas. */
 export function leerProxiesDeConfianza(texto: string | undefined): ProxiesDeConfianza {
@@ -397,12 +409,13 @@ export function esDeConfianza(lista: readonly string[], ip: string): boolean {
   let f = comprobadores.get(lista);
   if (!f) {
     const exactas = new Set(lista.filter((s) => !esRango(s)).map(normalizarIp));
-    const rangos = lista.filter(esRango).map(leerRango).filter((r) => r !== null);
+    // Una lista por familia: una IPv4 nunca cae en un rango IPv6 (ni en uno que cubra las mapeadas ::ffff:0:0/96).
+    const rangos = { ipv4: new BlockList(), ipv6: new BlockList() };
+    for (const r of lista.filter(esRango).map(leerRango)) if (r) rangos[r.familia].addSubnet(r.red, r.prefijo, r.familia);
     f = (dir: string) => {
-      if (exactas.has(normalizarIp(dir))) return true;
-      if (!rangos.length) return false;
-      const v = valorIp(dir);
-      return !!v && rangos.some((r) => r.bits === v.bits && v.valor >> BigInt(r.bits - r.prefijo) === r.red >> BigInt(r.bits - r.prefijo));
+      const n = normalizarIp(dir);
+      const familia = familiaDe(n);
+      return exactas.has(n) || (familia !== undefined && rangos[familia].check(n, familia));
     };
     comprobadores.set(lista, f);
   }
@@ -425,13 +438,19 @@ export function leerCabeceraIpCliente(texto: string | undefined): string | undef
  * el cliente y no se cree. Sin socket (p. ej. una prueba con `app.request`), todas las solicitudes comparten
  * una cubeta.
  */
-export function ipDeSolicitud(c: SolicitudConDireccion, proxies: ProxiesDeConfianza, cabeceraCliente?: string): string {
+export function ipDeSolicitud(
+  c: SolicitudConDireccion,
+  proxies: ProxiesDeConfianza,
+  cabeceraCliente?: string,
+  redesCliente: readonly string[] = [],
+): string {
   type Enlace = { incoming?: { socket?: { remoteAddress?: string } } };
   const env = c.env as (Enlace & { server?: Enlace }) | undefined;
   const socket = env?.incoming?.socket?.remoteAddress ?? env?.server?.incoming?.socket?.remoteAddress;
   // Una cabecera que pone el proxy del proveedor con la dirección del cliente (p. ej. Fly-Client-IP en Fly.io). Solo
-  // si se configuró: sin proxy delante, la escribe el cliente. Con un valor que no es una dirección, se ignora.
-  if (cabeceraCliente) {
+  // se cree si el socket viene de una red de confianza (`FHN_IP_CLIENTE_REDES`): una API accesible directa no puede
+  // elegir su dirección. Con un valor que no es una dirección, se ignora.
+  if (cabeceraCliente && redesCliente.length && socket && esDeConfianza(redesCliente, socket)) {
     const v = c.req.header(cabeceraCliente)?.trim();
     if (v && isIP(v.replace(/^\[|\]$/g, '')) !== 0) return agrupar(v);
   }

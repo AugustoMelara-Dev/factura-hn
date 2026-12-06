@@ -364,8 +364,8 @@ operación del sistema; no es una regla del SAR. Ver también [normativa](normat
 
 ### CLIENTE_RTN
 
-- **Qué significa:** el RTN del cliente no tiene 14 dígitos.
-- **Solución:** corrígelo, o quita el campo si el cliente no pidió la factura con RTN.
+- **Qué significa:** el RTN del cliente no tiene 14 dígitos o los RTN de `rtn` e `identificacion` no coinciden.
+- **Solución:** corrige el número. Si lo informas en ambos campos debe coincidir; el documento lo guarda en `cliente.rtn`.
 
 ### CLIENTE_DNI
 
@@ -437,9 +437,9 @@ operación del sistema; no es una regla del SAR. Ver también [normativa](normat
 
 ### MONTO_FUERA_DE_RANGO
 
-- **Qué significa:** el total del documento pasaría de L 9,999,999,999,999.99 (`MONTO_MAXIMO_CENTAVOS`). No es
-  una regla fiscal: es el mayor total que el SDK representa con exactitud (los importes salen como `number` con 15
-  cifras y el total en letras). En la API es un 422 y no consume número. Se revisa en dos sitios:
+- **Qué significa:** el SDK no puede guardar e imprimir con exactitud una cantidad, un precio, un descuento o el
+  total. No es una regla fiscal. El límite del total es L 9,999,999,999,999.99 (`MONTO_MAXIMO_CENTAVOS`).
+  En la API es un 422 y no consume número. Se revisa en dos sitios:
   - `validarLineas` (campo `lineas`): suma el importe neto de las líneas por tasa y le agrega a cada grupo su ISV
     (15 % o 18 %; exento y alícuota cero, sin ISV), como si los precios no incluyeran el ISV y sin exoneración. Es
     el total exacto en ese caso; con el ISV incluido en el precio o con exoneración el total real es menor o igual,
@@ -799,13 +799,25 @@ llega como `422 VALIDACION`, con la lista de problemas del SDK (con sus códigos
 ### CAJA_SIN_PUNTO
 
 - **Qué significa (403):** la llave de caja no está atada a un establecimiento y punto de emisión. Lo devuelven
-  la emisión y `GET /v1/libro-ventas` (una caja recibe solo el libro de su punto, y esta llave no tiene uno).
+  la emisión, `GET /v1/libro-ventas`, `GET /v1/documentos`, `GET /v1/documentos/{numero}`,
+  `GET /v1/autorizaciones` y `GET /v1/autorizaciones/{cai}/estado` (una caja solo ve su punto, y esta llave no
+  tiene uno).
 - **Solución:** crea otra llave de caja con establecimiento y punto de emisión.
 
 ### CAJA_NO_AUTORIZADA
 
-- **Qué significa (403):** la llave de caja pidió emitir en otro establecimiento o punto de emisión.
-- **Solución:** omite `establecimiento` y `puntoEmision`: los pone la llave.
+- **Qué significa (403):** la llave de caja pidió emitir en otro establecimiento o punto de emisión, o pidió
+  `GET /v1/documentos` con un `identificador` de otro punto.
+- **Solución:** omite `establecimiento` y `puntoEmision` al emitir: los pone la llave. Para consultar, usa el
+  `identificador` de la serie de la caja o quita el filtro.
+
+### CAJA_REFERENCIA_OTRO_PUNTO
+
+- **Qué significa (403):** una llave de caja emitió una nota de crédito o de débito (06 o 07) que referencia
+  un documento de otro establecimiento o punto de emisión. La nota se emite en el punto de la llave, pero la
+  referencia también debe ser de ese punto.
+- **Solución:** emite la nota desde la caja del punto del documento original, o usa una llave admin si la nota
+  debe cruzar puntos.
 
 ### CAJA_INCOMPLETA
 
@@ -889,8 +901,15 @@ llega como `422 VALIDACION`, con la lista de problemas del SDK (con sus códigos
 
 ### DEMASIADAS_SOLICITUDES
 
-- **Qué significa (429):** se superó el límite de solicitudes por segundo de la llave.
+- **Qué significa (429):** se superó el límite de solicitudes por segundo de la llave o del tenant (sumando
+  todas sus llaves).
 - **Solución:** espera los segundos de `reintentarEn` (o `Retry-After`) y reintenta.
+
+### PDF_SATURADO
+
+- **Qué significa (503):** hay demasiadas representaciones impresas en PDF renderizándose a la vez en este
+  proceso (2 por defecto). Se descartó la solicitud, no el PDF que ya estaba en curso.
+- **Solución:** espera los segundos de `Retry-After` y reintenta; pide los PDF de a uno.
 
 ### LIMITE_SOLICITUDES
 
@@ -926,8 +945,15 @@ llega como `422 VALIDACION`, con la lista de problemas del SDK (con sus códigos
 
 ### LIMITE_WEBHOOKS
 
-- **Qué significa (409):** el negocio ya tiene el máximo de webhooks activos.
-- **Solución:** desactiva uno (`DELETE /v1/webhooks/{id}`) antes de crear otro.
+- **Qué significa (409):** el negocio ya tiene el máximo de webhooks activos (20) o de webhooks en total,
+  activos e inactivos (100). Los inactivos se borran solos pasada la retención (`FHN_RETENCION_DIAS`).
+- **Solución:** desactiva uno (`DELETE /v1/webhooks/{id}`) antes de crear otro; los inactivos viejos se purgan
+  en el mantenimiento.
+
+### LIMITE_LLAVES
+
+- **Qué significa (409):** el tenant ya tiene 100 llaves activas.
+- **Solución:** revoca una llave que no uses (`DELETE /v1/llaves/{prefijo}`) y vuelve a intentar.
 
 ### WEBHOOK_INACTIVO
 

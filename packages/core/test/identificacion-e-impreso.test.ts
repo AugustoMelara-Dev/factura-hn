@@ -3,7 +3,7 @@
  * artículo.
  */
 import { describe, expect, it } from 'vitest';
-import { renderizarHTML, renderizarTexto, validarEntrada, type AutorizacionCAI, type DocumentoEntrada } from '../src';
+import { exportarTexto, filaLibroVentas, renderizarHTML, renderizarTexto, validarEntrada, type AutorizacionCAI, type DocumentoEntrada } from '../src';
 import { construirDocumento } from '../src/documento';
 
 const AUT: AutorizacionCAI = {
@@ -45,6 +45,27 @@ describe('identificación del cliente (Art. 11)', () => {
       expect(salida).toContain('Ana Ejemplo');
       expect(salida).toMatch(/DNI: 9999-?0000-?00001/);
     }
+  });
+
+  it('guarda el RTN alternativo en el campo canónico y lo recupera de documentos antiguos', () => {
+    const identificacion = { tipo: 'RTN' as const, numero: '9999-0000 000002' };
+    const doc = construirDocumento(base({ cliente: { nombre: 'Ana', identificacion } }), AUT, 1);
+    expect(doc.cliente).toEqual({ nombre: 'Ana', nombreImpreso: 'Ana', rtn: '99990000000002' });
+    const anterior = { ...doc, cliente: { nombre: 'Ana', nombreImpreso: 'Ana', identificacion } };
+    for (const [factura, impreso] of [[doc, '9999-0000-000002'], [anterior, identificacion.numero]] as const) {
+      expect(renderizarHTML(factura)).toContain(`RTN: ${impreso}`);
+      expect(renderizarTexto(factura)).toContain(`RTN: ${impreso}`);
+      expect(filaLibroVentas(factura).clienteRTN).toBe('99990000000002');
+      expect(exportarTexto([factura], { formato: 'txt' })).toContain('|99990000000002|Ana|');
+    }
+  });
+
+  it('el RTN alternativo exige nombre y no puede contradecir al campo rtn', () => {
+    const identificacion = { tipo: 'RTN' as const, numero: '9999-0000-000002' };
+    expect(codigos(base({ cliente: { identificacion } }))).toContain('CLIENTE_NOMBRE');
+    expect(codigos(base({ cliente: { nombre: 'Ana', rtn: '99990000000002', identificacion } }))).toEqual([]);
+    expect(validarEntrada(base({ cliente: { nombre: 'Ana', rtn: '99990000000003', identificacion } }), AUT).errores)
+      .toMatchObject([{ codigo: 'CLIENTE_RTN', campo: 'cliente.identificacion' }]);
   });
 });
 

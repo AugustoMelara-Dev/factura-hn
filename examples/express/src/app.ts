@@ -10,6 +10,7 @@
  * La llave de API vive solo en el servidor.
  */
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { crearRegistroAvisos } from '../../avisos';
 import { ErrorFacturaHN, verificarFirmaWebhook, type AvisoWebhook, type crearCliente } from '@factura-hn/cliente';
 
 export interface Pedido {
@@ -20,12 +21,9 @@ export interface Pedido {
   articulos: { descripcion: string; cantidad: number; precioConISV: string }[];
 }
 
-export interface OpcionesTienda {
+export type OpcionesTienda = {
   fhn: ReturnType<typeof crearCliente>;
-  /**
-   * Busca el pedido en tu base. Los precios vienen de ahí, no del navegador. En tu tienda, devuelve null
-   * también si el pedido no es del usuario de la sesión.
-   */
+  /** Busca el pedido en tu base. Los precios vienen de ahí, no del navegador. */
   buscarPedido: (id: string) => Promise<Pedido | null>;
   /** Guarda en el pedido el número de su factura. */
   guardarFactura: (pedidoId: string, numero: string) => Promise<void>;
@@ -37,7 +35,14 @@ export interface OpcionesTienda {
   secretoWebhook: string;
   /** Qué hacer con cada aviso (ya verificado y sin repetidos). */
   alRecibirAviso?: (aviso: AvisoWebhook) => Promise<void>;
-}
+} & (
+  | { modo: 'prueba'; autorizarPedido?: never }
+  | {
+      modo: 'autorizado';
+      /** Autoriza cada operación sobre este pedido con la sesión de tu aplicación. */
+      autorizarPedido: (req: Request, pedido: Pedido, operacion: 'emitir' | 'descargar') => boolean | Promise<boolean>;
+    }
+);
 
 /** Si el content-type es `application/json` (con o sin parámetros). Se lee la cabecera: el cuerpo puede venir vacío. */
 function esJSON(req: Request): boolean {
@@ -47,25 +52,42 @@ function esJSON(req: Request): boolean {
 /**
  * Crea la app de la tienda.
  *
- * **Las rutas `/pedidos` no tienen autenticación propia.** Móntalas detrás del middleware de sesión de tu
- * tienda, con la cookie de sesión en `SameSite=Lax` o `Strict` o con un token CSRF, y haz que `buscarPedido`
- * compruebe que el pedido es del usuario de la sesión (si no, que devuelva null: 404).
+ * El modo `prueba` verifica el tenant antes de usar la API. Para una tienda real, integra su sesión y
+ * protección CSRF y pasa `autorizarPedido` para decidir si la sesión puede operar sobre cada pedido.
  *
  * `POST /pedidos/:id/factura` exige `content-type: application/json` (si no, 415). Un formulario de otro sitio
  * solo puede enviar `text/plain`, `application/x-www-form-urlencoded` o `multipart/form-data` sin preflight de
  * CORS; con JSON, el navegador pregunta antes y esta app no responde al preflight, así que no se envía.
  */
 export function crearTienda(o: OpcionesTienda): Express {
+  if (o.modo !== 'prueba' && !(o.modo === 'autorizado' && typeof o.autorizarPedido === 'function')) {
+    throw new Error('Configura el modo de prueba o proporciona autorización explícita por pedido.');
+  }
   const app = express();
   app.disable('x-powered-by');
-  // En producción guarda los ids procesados en tu base (con índice único), no en memoria. Se guarda la
-  // promesa, no solo el id: una entrega repetida que llega mientras la primera se procesa espera a esa.
-  const avisos = new Map<string, Promise<void>>();
+  const procesarUnaVez = crearRegistroAvisos();
+
+  async function pedidoPermitido(req: Request, res: Response, operacion: 'emitir' | 'descargar') {
+    if (o.modo === 'prueba') {
+      try {
+        await o.fhn.exigirTenantDePrueba();
+      } catch {
+        res.status(503).json({ error: 'No se pudo verificar el tenant de prueba.' });
+        return null;
+      }
+    }
+    const pedido = await o.buscarPedido(String(req.params.id));
+    if (!pedido || (o.modo === 'autorizado' && (await o.autorizarPedido(req, pedido, operacion)) !== true)) {
+      res.status(404).json({ error: 'Pedido no encontrado.' });
+      return null;
+    }
+    return pedido;
+  }
 
   app.post('/pedidos/:id/factura', async (req, res) => {
     if (!esJSON(req)) return void res.status(415).json({ error: 'Envía la solicitud con content-type: application/json.' });
-    const pedido = await o.buscarPedido(String(req.params.id));
-    if (!pedido) return void res.status(404).json({ error: 'Pedido no encontrado.' });
+    const pedido = await pedidoPermitido(req, res, 'emitir');
+    if (!pedido) return;
     const operador = o.operadorDe?.(req);
     const { documento, repetida } = await o.fhn.emitir(
       {
@@ -83,7 +105,8 @@ export function crearTienda(o: OpcionesTienda): Express {
   });
 
   app.get('/pedidos/:id/factura.pdf', async (req, res) => {
-    const pedido = await o.buscarPedido(String(req.params.id));
+    const pedido = await pedidoPermitido(req, res, 'descargar');
+    if (!pedido) return;
     if (!pedido?.numeroFactura) return void res.status(404).end();
     const pdf = await o.fhn.descargar(pedido.numeroFactura, 'pdf');
     res.type('application/pdf').set('cache-control', 'private, no-store').send(Buffer.from(pdf));
@@ -94,25 +117,19 @@ export function crearTienda(o: OpcionesTienda): Express {
     const cuerpo = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
     if (!(await verificarFirmaWebhook(cuerpo, req.get('x-facturahn-firma'), o.secretoWebhook))) return void res.status(400).end();
     const aviso = JSON.parse(cuerpo) as AvisoWebhook;
-    let proceso = avisos.get(aviso.id);
-    if (!proceso) {
-      proceso = Promise.resolve(o.alRecibirAviso?.(aviso));
-      avisos.set(aviso.id, proceso);
-      // Si falla, se olvida: la API reintenta y se vuelve a procesar.
-      proceso.catch(() => avisos.delete(aviso.id));
-    }
-    await proceso;
-    // 2xx para que no se reintente; si `alRecibirAviso` lanza, Express responde 500 y llega de nuevo.
-    res.status(204).end();
+    if (typeof aviso?.id !== 'string' || !/^[A-Za-z0-9-]{1,128}$/.test(aviso.id)) return void res.status(400).end();
+    const aceptado = await procesarUnaVez(aviso.id, () => o.alRecibirAviso?.(aviso));
+    res.status(aceptado ? 204 : 503).end();
   });
 
   // Errores de la API: los fiscales (422) se devuelven tal cual para mostrarlos al usuario.
   app.use((e: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (e instanceof ErrorFacturaHN) {
-      const estado = e.estado === 422 || e.estado === 404 || e.estado === 409 ? e.estado : 502;
-      return void res.status(estado).json({ error: e.message, codigo: e.codigo, errores: e.errores });
+      if (e.estado === 422 || e.estado === 404 || e.estado === 409) {
+        return void res.status(e.estado).json({ error: e.message, codigo: e.codigo, errores: e.errores });
+      }
+      return void res.status(502).json({ error: 'La API de facturación no pudo completar la solicitud.' });
     }
-    console.error(e);
     res.status(500).json({ error: 'Error interno.' });
   });
 

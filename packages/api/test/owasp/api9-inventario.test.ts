@@ -38,10 +38,10 @@ describe('API9 · inventario de rutas y versiones', () => {
 
   it('los middleware (método ALL) son exactamente los conocidos: un manejador con app.all() no se cuela sin documentar', () => {
     // Por orden de registro: id de solicitud y cabeceras comunes (*), CORS de la demo (/v1/demo/*), límite del cuerpo,
-    // autenticación y UTF-8 (/v1/*),
-    // y los cupos de los tres reportes. Cualquier otro ALL es una ruta que atiende todos los métodos fuera de la especificación.
+    // autenticación y UTF-8 (/v1/*), el cupo de la lista de documentos y los cupos de los tres reportes. Cualquier
+    // otro ALL es una ruta que atiende todos los métodos fuera de la especificación.
     expect(app.routes.filter((r) => r.method === 'ALL').map((r) => r.path)).toEqual([
-      '/*', '/*', '/v1/demo/*', '/v1/*', '/v1/*', '/v1/*', '/v1/libro-ventas', '/v1/exportacion', '/v1/series/:identificador/no-utilizados',
+      '/*', '/*', '/v1/demo/*', '/v1/*', '/v1/*', '/v1/*', '/v1/documentos', '/v1/libro-ventas', '/v1/exportacion', '/v1/series/:identificador/no-utilizados',
     ]);
   });
 

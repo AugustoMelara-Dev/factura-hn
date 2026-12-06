@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, expect, it } from 'vitest';
-import { cerrarPool, cliente, tenantListo, venta } from '../ayuda';
+import { caiAleatorio, cerrarPool, cliente, FECHA_LIMITE, tenantListo, venta } from '../ayuda';
 import { conBase, ejecutar, emitir, huella, json, operaciones, PERIODO, tenantConRecursos } from './comun';
 
 afterAll(cerrarPool);
@@ -97,17 +97,99 @@ conBase('API1 · autorización a nivel de objeto', () => {
     expect(d.numero).toBe('000-002-01-00000001');
   });
 
-  it('límite conocido: una caja lee los documentos de otro punto de su mismo tenant, nunca los de otro tenant', async () => {
-    // Documentado en docs/api.md: la lectura de documentos con llave de caja es de todo el tenant. Si
-    // se decide acotarla al punto (propuesta abierta), esta prueba cambia de expectativa.
+  it('una caja no emite notas de crédito ni de débito sobre un documento de otro punto', async () => {
     const t = await tenantConRecursos();
     const caja2 = cliente(t.app, t.caja2);
-    expect((await caja2('GET', `/v1/documentos/${t.numero}`)).status).toBe(200);
+    const clienteRtn = { nombre: 'Cliente con RTN', rtn: '99990000000002' };
+    const original = (await json(await emitir(t.admin, {
+      establecimiento: '000',
+      puntoEmision: '001',
+      documento: { cliente: clienteRtn, lineas: [{ descripcion: 'Servicio', cantidad: 1, precioUnitario: '20.00' }] },
+    }))).documento;
+    // La caja 002 necesita su propia autorización de Nota de Débito para probar ese tipo.
+    const aut07 = await t.admin('POST', '/v1/autorizaciones', {
+      cai: caiAleatorio(), tipoDocumento: '07', establecimiento: '000', puntoEmision: '002',
+      rangoInicial: 1, rangoFinal: 1000, fechaLimiteEmision: FECHA_LIMITE,
+    });
+    expect(aut07.status).toBe(201);
+    const siguiente = async (tipoDocumento: string): Promise<string | null> => {
+      const sesion = (await json(await t.admin('GET', '/v1/sesion'))).sesion;
+      const punto = sesion.puntos.find((p: { establecimiento: string; puntoEmision: string }) => p.establecimiento === '000' && p.puntoEmision === '002');
+      return punto?.tipos.find((x: { tipoDocumento: string }) => x.tipoDocumento === tipoDocumento)?.siguienteNumero ?? null;
+    };
+    const antes06 = await siguiente('06');
+    const antes07 = await siguiente('07');
+    const referencia = { cai: original.cai, numero: original.numero, fecha: original.fechaEmision };
+    const lineas = [{ descripcion: 'Devolución', cantidad: 1, precioUnitario: '20.00' }];
+    for (const tipoDocumento of ['06', '07'] as const) {
+      const r = await emitir(caja2, {
+        establecimiento: '000',
+        puntoEmision: '002',
+        documento: { tipoDocumento, motivo: 'Devolución', cliente: clienteRtn, referencia, lineas },
+      });
+      expect(r.status, tipoDocumento).toBe(403);
+      expect((await json(r)).error.codigo, tipoDocumento).toBe('CAJA_REFERENCIA_OTRO_PUNTO');
+    }
+    // Ninguno de los dos rechazos consumió número ni dejó una nota sobre el original.
+    expect(await siguiente('06')).toBe(antes06);
+    expect(await siguiente('07')).toBe(antes07);
+    const documentos = (await json(await t.admin('GET', `/v1/documentos?${PERIODO}`))).documentos;
+    expect(documentos.filter((d: { referencia?: { numero?: string } }) => d.referencia?.numero === original.numero)).toHaveLength(0);
+
+    // Una llave admin sí puede hacer la nota entre puntos.
+    const adminNc = await emitir(t.admin, {
+      establecimiento: '000',
+      puntoEmision: '002',
+      documento: { tipoDocumento: '06', motivo: 'Devolución', cliente: clienteRtn, referencia, lineas },
+    });
+    expect(adminNc.status).toBe(201);
+
+    // Una caja sí puede hacer la nota sobre un documento de su propio punto.
+    const propia = (await json(await emitir(caja2, {
+      establecimiento: '000',
+      puntoEmision: '002',
+      documento: { cliente: clienteRtn, lineas: [{ descripcion: 'Servicio', cantidad: 1, precioUnitario: '20.00' }] },
+    }))).documento;
+    const propiaNc = await emitir(caja2, {
+      establecimiento: '000',
+      puntoEmision: '002',
+      documento: {
+        tipoDocumento: '06', motivo: 'Devolución', cliente: clienteRtn,
+        referencia: { cai: propia.cai, numero: propia.numero, fecha: propia.fechaEmision }, lineas,
+      },
+    });
+    expect(propiaNc.status).toBe(201);
+  });
+
+  it('una caja lee documentos y autorizaciones solo de su punto', async () => {
+    const t = await tenantConRecursos();
+    const caja2 = cliente(t.app, t.caja2);
+    // Su propio documento sí aparece.
+    const propio = (await json(await emitir(caja2, venta('5.00', { puntoEmision: '002' })))).documento;
+    const lista = await json(await caja2('GET', `/v1/documentos?${PERIODO}`));
+    const numeros = lista.documentos.map((d: { numero: string }) => d.numero);
+    expect(numeros).toContain(propio.numero);
+    expect(numeros).not.toContain(t.numero);
+
+    // Un identificador de otro punto: 403.
+    const filtro = await caja2('GET', `/v1/documentos?${PERIODO}&identificador=000-001-01`);
+    expect(filtro.status).toBe(403);
+    expect((await json(filtro)).error.codigo).toBe('CAJA_NO_AUTORIZADA');
+    // Un número de otro punto: 404.
+    expect((await caja2('GET', `/v1/documentos/${t.numero}`)).status).toBe(404);
+
+    // Autorizaciones: solo las de su punto.
+    const auts = await json(await caja2('GET', '/v1/autorizaciones'));
+    expect(auts.autorizaciones.length).toBeGreaterThan(0);
+    expect(auts.autorizaciones.every((a: { establecimiento: string; puntoEmision: string }) => a.establecimiento === '000' && a.puntoEmision === '002')).toBe(true);
+    expect(auts.autorizaciones.some((a: { cai: string }) => a.cai === t.cai)).toBe(false);
+    expect((await caja2('GET', `/v1/autorizaciones/${t.cai}/estado`)).status).toBe(404);
+
+    // Otro tenant sigue sin existir para esta caja.
     const otro = await tenantConRecursos();
     const ajeno = await emitir(otro.admin, venta('3.00'));
     const numeroAjeno = (await json(ajeno)).documento.numero as string;
     expect(numeroAjeno).toBe('000-001-01-00000002');
-    // El tenant de t tiene un solo documento en 000-001-01: el 2 de «otro» no existe para t.
     expect((await caja2('GET', `/v1/documentos/${numeroAjeno}`)).status).toBe(404);
   });
 });

@@ -9,12 +9,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { fechaHonduras, identificadorDe, registrarAutorizacion, validarNuevaAutorizacion, type AutorizacionCAI, type Problema } from 'factura-hn';
+import { fechaHonduras, identificadorDe, registrarAutorizacion, validarNuevaAutorizacion, type AutorizacionCAI } from 'factura-hn';
 import { AlmacenSQLite } from '@factura-hn/sqlite';
 import { BackendApi, caisDeBase, clavesSQLite, ErrorBackend, registrarCAIEnAlmacen, type ResultadoRegistroCAI } from './backend';
 import { autorizacionesDemo, EMISOR_DEMO, esCAIDemo, LEYENDA_PRUEBA } from './demo';
 import { plantillaEmisor } from './emisor';
-import { conSolucion } from './soluciones';
+import { lineaProblema, problemasConSolucion } from './soluciones';
 import { versionPaquete } from './version';
 
 export interface Salida {
@@ -104,11 +104,12 @@ const AYUDA_COMANDO: Record<'init' | 'http' | 'registrar-cai', string> = {
                      --forzar            Reescribe el archivo del emisor (guarda antes una copia .bak del real,
                                          sin pisar otra). Con --demo, también recrea la base de prueba. Nunca
                                          borra la base real.`,
-  http: `  http             Arranca el MCP por HTTP (Streamable HTTP) sobre tu propia API (FHN_API_URL). Cada
-                     conexión llama a /mcp con su llave en la cabecera Authorization: Bearer, o a
-                     /mcp/<token> (la URL que imprime «llave crear --rol caja --caja 000-001 --mcp»; solo de
-                     una llave de caja). FHN_MCP_SOLO_URL=1 acepta solo /mcp/<token>, sin Bearer. Una llave
-                     de caja emite en su propia caja.`,
+  http: `  http             Arranca el MCP remoto (Streamable HTTP) sobre tu propia API (FHN_API_URL), para conectores
+                     de Claude, ChatGPT u otros clientes. Cada conexión llama a /mcp con su llave en la cabecera
+                     Authorization: Bearer. FHN_MCP_URL_LEGADA=1 habilita además /mcp/<token> (la URL que imprime
+                     «llave crear --rol caja --caja 000-001 --mcp»; solo de una llave de caja) y
+                     FHN_MCP_SOLO_URL=1 acepta solo /mcp/<token>, sin Bearer. Una llave de caja emite en su
+                     propia caja.`,
   'registrar-cai': `  registrar-cai    Registra el CAI de la resolución del SAR (cópialo de la resolución; no lo inventes).
                      --cai --tipo (01, 06 o 07) --establecimiento --punto --desde --hasta
                      --fecha-limite AAAA-MM-DD  [--fecha-autorizacion AAAA-MM-DD]
@@ -144,15 +145,6 @@ Variables del servidor:
                                      aceptados. Las demás variables FHN_MCP_* están en la guía.
 
 Guía: https://github.com/AugustoMelara-Dev/factura-hn/tree/main/packages/mcp#readme`;
-
-/** Lista de problemas con qué hacer y su enlace, para la consola. */
-function listaProblemas(e: ErrorBackend): string {
-  const problemas: Problema[] = e.errores.length ? e.errores : [{ codigo: e.codigo, mensaje: e.message }];
-  return problemas
-    .map(conSolucion)
-    .map((p) => `- [${p.codigo}] ${p.mensaje}${p.campo ? ` (${p.campo})` : ''}\n  Qué hacer: ${p.solucion}\n  Guía: ${p.guia}`)
-    .join('\n');
-}
 
 /** El error de SQLite cuando el archivo no es una base (dañado o de otra cosa). */
 const esBaseDanada = (e: unknown) => e instanceof Error && /file is not a database|database disk image is malformed/i.test(e.message);
@@ -377,7 +369,7 @@ async function registrarCai(args: string[], c: Contexto, s: Salida): Promise<num
       const llave = v.llave ?? c.env.FHN_LLAVE;
       if (!llave) throw new ErrorUso('Falta la llave de API: pásala con --llave o en FHN_LLAVE. Tiene que ser una llave admin.');
       r = await new BackendApi({ url, llave, operador }).registrarCAI(autorizacion);
-      donde = `la API (${url})`;
+      donde = 'la API';
     } else {
       const base = resolve(c.cwd, v.base ?? c.env.FHN_SQLITE ?? 'factura.db');
       // No se crea una base nueva aquí: una ruta mal escrita dejaría el CAI en un archivo que el servidor no usa.
@@ -397,7 +389,7 @@ async function registrarCai(args: string[], c: Contexto, s: Salida): Promise<num
     }
   } catch (e) {
     if (e instanceof ErrorBackend) {
-      s.err(`No se registró el CAI (${e.codigo}):\n${listaProblemas(e)}`);
+      s.err(`No se registró el CAI (${e.codigo}):\n${problemasConSolucion(e).map(lineaProblema).join('\n')}`);
       return 1;
     }
     throw e;

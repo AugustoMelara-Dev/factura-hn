@@ -171,6 +171,7 @@ La API aplica las mismas reglas que el SDK. Referencia: `docs/api.md`.
 
 <!-- declaraciones:
 declare const req: { texto: string; firma: string | null };
+declare function procesarAvisoUnaVez(aviso: { id: string; evento: string }): Promise<void>;
 -->
 ```ts
 import { crearCliente, ErrorFacturaHN, verificarFirmaWebhook, type DocumentoEntrada } from '@factura-hn/cliente';
@@ -194,7 +195,10 @@ export async function facturarPedido(pedido: { id: string; lineas: DocumentoEntr
 export async function recibirAviso() {
   if (!(await verificarFirmaWebhook(req.texto, req.firma, process.env.FHN_SECRETO_WEBHOOK!))) return 400;
   const aviso = JSON.parse(req.texto) as { id: string; evento: string };
-  return aviso.id ? 204 : 400;
+  if (!aviso.id || !aviso.evento) return 400;
+  // Registra el id y aplica el efecto en la misma transacción; si ya existe, devuelve sin repetirlo.
+  await procesarAvisoUnaVez(aviso);
+  return 204;
 }
 ```
 

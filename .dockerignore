@@ -1,15 +1,15 @@
-**/node_modules
-**/dist
-**/dist-docker
-.git
-referencias
-*.log
-.venv-python
-clientes/python/generado
-**/.pytest_cache
-**/__pycache__
-colecciones/bruno/.env
-# Secretos locales y ajustes de cada instalación: nunca en la imagen. .env.example es una plantilla sin secretos.
-**/.env*
-!**/.env.example
-docker-compose.override.yml
+# Ambos Dockerfiles usan COPY . .; solo enviar lo necesario al constructor, también cuando es remoto.
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages/*/package.json
+!packages/*/tsconfig.json
+!packages/*/src/**/*.ts
+!packages/api/tsup.docker.config.ts
+!packages/mcp/tsup.docker.config.ts
+# pnpm reconoce los importadores del workspace aunque no se compilen sus aplicaciones.
+!examples/*/package.json
+!colecciones/package.json
+!web/package.json

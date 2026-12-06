@@ -1,0 +1,421 @@
+Modelo: NotasAnulacion.tla   Configuración: NotasAnulacion_mut_sin_bloqueo_original.cfg
+Esperado: contraejemplo de SaldoRespetado
+Obtenido: viola SaldoRespetado   Estados generados: 99105   Estados distintos: 26198   Traza: 15 estados   Tiempo: 5.4 s
+
+--- Resumen de TLC ---
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 100 and seed 2823968880923468777 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 56276] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Error: Invariant SaldoRespetado is violated.
+Error: The behavior up to this point is:
+99105 states generated, 26198 distinct states found, 8557 states left on queue.
+The depth of the complete state graph search is 18.
+Finished in 03s at (2026-12-03 16:26:19)
+
+--- Traza del contraejemplo ---
+Error: Invariant SaldoRespetado is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 0, c2 |-> 0]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 0, c2 |-> 0]
+/\ pc = [c1 |-> "listo", c2 |-> "listo", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "nadie", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 2: <Empezar("c1") line 88, col 3 to line 92, col 101 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 0]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 0]
+/\ pc = [c1 |-> "bloquearNota", c2 |-> "listo", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "nadie", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 3: <BloquearNota("c1") line 96, col 3 to line 99, col 102 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 0]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 0]
+/\ pc = [c1 |-> "bloquearOriginal", c2 |-> "listo", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 4: <BloquearOriginal("c1") line 102, col 3 to line 105, col 102 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 0]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 0]
+/\ pc = [c1 |-> "leerOriginal", c2 |-> "listo", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 5: <Empezar("c2") line 88, col 3 to line 92, col 101 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "leerOriginal", c2 |-> "bloquearNota", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 6: <LeerOriginal("c1") line 109, col 3 to line 111, col 102 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "leerNotas", c2 |-> "bloquearNota", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 7: <LeerNotas("c1") line 115, col 3 to line 120, col 96 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "insertar", c2 |-> "bloquearNota", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 8: <BloquearNota("c2") line 96, col 3 to line 99, col 102 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "insertar", c2 |-> "bloquearOriginal", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "c2"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 9: <BloquearOriginal("c2") line 102, col 3 to line 105, col 102 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "insertar", c2 |-> "leerOriginal", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "c2"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 10: <LeerOriginal("c2") line 109, col 3 to line 111, col 102 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "insertar", c2 |-> "leerNotas", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "c2"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 11: <Insertar("c1") line 123, col 3 to line 125, col 111 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "confirmar", c2 |-> "leerNotas", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "c2"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 12: <LeerNotas("c2") line 115, col 3 to line 120, col 96 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "confirmar", c2 |-> "insertar", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "c2"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 13: <Insertar("c2") line 123, col 3 to line 125, col 111 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "NADA" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "confirmar", c2 |-> "confirmar", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "c2"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 0]
+
+State 14: <Confirmar("c2") line 128, col 3 to line 134, col 79 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "NADA" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "EMITIDO" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "confirmar", c2 |-> "listo", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 2 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "c1", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 0, c2 |-> 1]
+
+State 15: <Confirmar("c1") line 128, col 3 to line 134, col 79 of module NotasAnulacion>
+/\ estado = ( <<"F", 1>> :> "EMITIDO" @@
+  <<"Nc1", 1>> :> "EMITIDO" @@
+  <<"Nc1", 2>> :> "NADA" @@
+  <<"Nc2", 1>> :> "EMITIDO" @@
+  <<"Nc2", 2>> :> "NADA" )
+/\ caidas = 0
+/\ notas = [c1 |-> 1, c2 |-> 1]
+/\ objetivo = [an |-> <<"F", 1>>, ao |-> <<"F", 1>>]
+/\ m = [c1 |-> 2, c2 |-> 2]
+/\ pc = [c1 |-> "listo", c2 |-> "listo", an |-> "listo", ao |-> "listo"]
+/\ monto = ( <<"F", 1>> :> 3 @@
+  <<"Nc1", 1>> :> 2 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 2 @@
+  <<"Nc2", 2>> :> 0 )
+/\ candado = [F |-> "nadie", Nc1 |-> "nadie", Nc2 |-> "nadie"]
+/\ motivo = ( <<"F", 1>> :> 0 @@
+  <<"Nc1", 1>> :> 0 @@
+  <<"Nc1", 2>> :> 0 @@
+  <<"Nc2", 1>> :> 0 @@
+  <<"Nc2", 2>> :> 0 )
+/\ sello = 0
+/\ anulaciones = [an |-> 0, ao |-> 0]
+/\ suma = [c1 |-> 0, c2 |-> 0]
+/\ ultimo = [c1 |-> 1, c2 |-> 1]
+

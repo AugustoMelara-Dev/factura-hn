@@ -25,7 +25,9 @@ describe('POST /pedidos/:id/factura solo acepta JSON', () => {
       },
     } as unknown as typeof fhnSinUso;
     const tienda = crearTienda({
+      modo: 'autorizado',
       fhn,
+      autorizarPedido: () => true,
       buscarPedido: async (id) => {
         llamadas.push(`buscar ${id}`);
         return { id, articulos: [{ descripcion: 'Cemento', cantidad: 1, precioConISV: '245.00' }] };
@@ -34,8 +36,6 @@ describe('POST /pedidos/:id/factura solo acepta JSON', () => {
       secretoWebhook: 'x',
     });
     const { base, cerrar } = await escuchar(tienda);
-    const error = console.error;
-    console.error = () => undefined;
     try {
       const enviar = (headers: Record<string, string>, body?: string) => fetch(`${base}/pedidos/1/factura`, { method: 'POST', headers, body });
       // Lo que un formulario de otro sitio puede enviar sin preflight de CORS.
@@ -49,8 +49,35 @@ describe('POST /pedidos/:id/factura solo acepta JSON', () => {
       expect((await enviar({ 'content-type': 'Application/JSON; charset=utf-8' }, '{}')).status).toBe(500);
       expect(llamadas).toEqual(['buscar 1', 'emitir']);
     } finally {
-      console.error = error;
       cerrar();
+    }
+  });
+
+  it('rechaza la emisión y el PDF si falla el preflight o se deniega el pedido', async () => {
+    const llamadas: string[] = [];
+    const fhn = crearCliente({
+      url: 'http://api', llave: 'fhn_test_solo-prueba',
+      fetch: async (input) => {
+        const req = input as Request;
+        llamadas.push(`${req.method} ${new URL(req.url).pathname}`);
+        return Response.json({ sesion: { modoTenant: 'produccion' } });
+      },
+    });
+    const datos = {
+      fhn, buscarPedido: async (id: string) => ({ id, numeroFactura: '000-001-01-00000001', articulos: [] }),
+      guardarFactura: async () => undefined, secretoWebhook: '',
+    };
+    const demo = await escuchar(crearTienda({ ...datos, modo: 'prueba' }));
+    const real = await escuchar(crearTienda({ ...datos, modo: 'autorizado', autorizarPedido: () => false }));
+    try {
+      for (const [base, estado] of [[demo.base, 503], [real.base, 404]] as const) {
+        expect((await fetch(`${base}/pedidos/1/factura`, { method: 'POST', headers: JSON_ })).status).toBe(estado);
+        expect((await fetch(`${base}/pedidos/1/factura.pdf`)).status).toBe(estado);
+      }
+      expect(llamadas).toEqual(['GET /v1/sesion', 'GET /v1/sesion']);
+    } finally {
+      demo.cerrar();
+      real.cerrar();
     }
   });
 });
@@ -59,6 +86,7 @@ describe('receptor de webhooks', () => {
   it('acepta firmas válidas una sola vez por aviso y rechaza las falsas', async () => {
     const recibidos: AvisoWebhook[] = [];
     const tienda = crearTienda({
+      modo: 'prueba',
       fhn: fhnSinUso, buscarPedido: async () => null, guardarFactura: async () => undefined, secretoWebhook: 's3creto',
       // Lento a propósito: dos entregas simultáneas del mismo aviso deben procesarse una sola vez.
       alRecibirAviso: async (a) => { await new Promise((r) => setTimeout(r, 50)); recibidos.push(a); },
@@ -107,6 +135,8 @@ describe.skipIf(!URL_PG)('tienda contra la API', () => {
       '2': { id: '2', articulos: [{ descripcion: 'Malo', cantidad: 1, precioConISV: '-1.00' }] },
     };
     const tienda = crearTienda({
+      modo: 'autorizado',
+      autorizarPedido: () => true, // El servidor de prueba simula una sesión autorizada.
       fhn: crearCliente({ url: 'http://api', llave: (data as { secreto: string }).secreto, fetch: fetchApi }),
       buscarPedido: async (id) => pedidos[id] ?? null,
       guardarFactura: async (id, numero) => void (pedidos[id]!.numeroFactura = numero),
@@ -146,6 +176,8 @@ describe.skipIf(!URL_PG)('tienda contra la API', () => {
       '3': { id: '3', articulos: [{ descripcion: 'Arena', cantidad: 1, precioConISV: '100.00' }] },
     };
     const otraVez = await escuchar(crearTienda({
+      modo: 'autorizado',
+      autorizarPedido: () => true,
       fhn: crearCliente({ url: 'http://api', llave: (data as { secreto: string }).secreto, fetch: fetchApi }),
       buscarPedido: async (id) => pedidos2[id] ?? null,
       guardarFactura: async (id, numero) => void (pedidos2[id]!.numeroFactura = numero),

@@ -16,6 +16,7 @@
 //   node scripts/humo.mjs              los caminos activos (api, solo con FHN_PG_URL)
 //   node scripts/humo.mjs sdk mcp      solo esos
 //   node scripts/humo.mjs --conservar  no borra el directorio temporal (también se conserva si algo falla)
+//   node scripts/humo.mjs sdk demo mcp --tarballs=<directorio> usa los .tgz de verificar-dist.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { leerTarballs } from './paquetes.mjs';
 
 const raiz = fileURLToPath(new URL('..', import.meta.url));
 const windows = process.platform === 'win32';
@@ -185,12 +187,16 @@ async function caminoAPI() {
     }
     return u.toString();
   };
-  const dueno = new pg.Client({ connectionString: urlBase });
-  await dueno.connect();
-  await dueno.query(`CREATE DATABASE ${base}`);
+  let dueno;
   let servidor = null;
-  let log = '';
+  let baseCreada = false;
+  let paso = 'crear la base de pruebas';
   try {
+    dueno = new pg.Client({ connectionString: urlBase });
+    await dueno.connect();
+    await dueno.query(`CREATE DATABASE ${base}`);
+    baseCreada = true;
+    paso = 'arrancar la API';
     const puerto = await puertoLibre();
     // La API con su propio rol (fhn_api) y el dueño solo para migrar y para la consola.
     const env = entornoLimpio({
@@ -198,37 +204,48 @@ async function caminoAPI() {
       PUERTO: String(puerto), FHN_HOST: '127.0.0.1',
     });
     const dist = join(raiz, 'packages', 'api', 'dist');
-    servidor = spawn(process.execPath, [join(dist, 'servidor.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    servidor.stdout.on('data', (d) => (log += d));
-    servidor.stderr.on('data', (d) => (log += d));
+    // El servidor local puede escribir llaves en el primer arranque; no guardar su salida en los diagnósticos.
+    servidor = spawn(process.execPath, [join(dist, 'servidor.js')], { env, stdio: 'ignore' });
+    servidor.on('error', () => {});
+    if (!servidor.pid) throw new Error();
     const url = `http://127.0.0.1:${puerto}`;
-    await esperar(async () => (await fetch(`${url}/salud`)).ok, 60_000, () => `la API no respondió en /salud:\n${log}`, servidor);
+    await esperar(async () => (await fetch(`${url}/salud`, { redirect: 'error' })).ok, 60_000, () => 'la API no respondió en /salud', servidor);
 
     // 1. La llave de caja del demo.
+    paso = 'obtener una llave de prueba de la consola';
     const llave = correr(process.execPath, [join(dist, 'cli.js'), 'demo', 'llave', '--solo-llave'], { env }).trim();
-    if (!/^fhn_\S+$/.test(llave)) throw new Error(`demo llave --solo-llave no devolvió una llave: ${llave}`);
+    if (!/^fhn_test_[0-9a-f]{12}_[A-Za-z0-9_-]{43}$/.test(llave)) throw new Error();
     // 2. Emite con una clave nueva y el cuerpo de ejemplo.
+    paso = 'emitir un documento de prueba';
     const r = await fetch(`${url}/v1/documentos`, {
       method: 'POST',
+      redirect: 'error',
       headers: { authorization: `Bearer ${llave}`, 'idempotency-key': `venta-${Date.now()}`, 'content-type': 'application/json' },
       body: readFileSync(join(raiz, 'packages', 'api', 'ejemplos', 'factura.json')),
     });
+    paso += ` (HTTP ${r.status})`;
     const cuerpo = await r.json();
-    if (r.status !== 201 || !cuerpo.enlaces?.pdf) throw new Error(`la emisión respondió ${r.status}: ${JSON.stringify(cuerpo)}`);
-    if (cuerpo.documento.modo !== 'prueba') throw new Error('el documento del demo no salió de prueba');
+    const numero = cuerpo?.documento?.numero;
+    if (r.status !== 201 || cuerpo?.documento?.modo !== 'prueba' || !/^\d{3}-\d{3}-01-\d{8}$/.test(numero)) throw new Error();
     // 3. El PDF del enlace.
-    const pdf = await fetch(`${url}${cuerpo.enlaces.pdf}`, { headers: { authorization: `Bearer ${llave}` } });
+    paso = 'descargar el PDF del documento';
+    const enlace = cuerpo.enlaces?.pdf;
+    if (enlace !== `/v1/documentos/${numero}.pdf`) throw new Error();
+    const pdf = await fetch(`${url}${enlace}`, { headers: { authorization: `Bearer ${llave}` }, redirect: 'error' });
+    paso += ` (HTTP ${pdf.status})`;
     const bytes = Buffer.from(await pdf.arrayBuffer());
-    if (!pdf.ok || bytes.subarray(0, 4).toString('latin1') !== '%PDF') throw new Error(`el PDF no empieza con %PDF (${pdf.status})`);
-    return `${cuerpo.documento.numero} de prueba, PDF de ${bytes.length} bytes`;
+    if (!pdf.ok || bytes.subarray(0, 4).toString('latin1') !== '%PDF') throw new Error();
+    return `${numero} de prueba, PDF de ${bytes.length} bytes`;
+  } catch {
+    throw new Error(`falló el paso «${paso}»`);
   } finally {
-    if (servidor && servidor.exitCode === null) {
-      const fin = new Promise((res) => servidor.once('exit', res));
+    if (servidor?.pid && servidor.exitCode === null && servidor.signalCode === null) {
+      const fin = new Promise((res) => servidor.once('close', res));
       servidor.kill();
       await fin;
     }
-    await dueno.query(`DROP DATABASE IF EXISTS ${base} WITH (FORCE)`).catch((e) => console.warn(`AVISO no se pudo borrar la base ${base}: ${e.message}`));
-    await dueno.end();
+    if (baseCreada) await dueno.query(`DROP DATABASE IF EXISTS ${base} WITH (FORCE)`).catch(() => console.warn(`AVISO no se pudo borrar la base ${base}.`));
+    await dueno?.end().catch(() => console.warn('AVISO no se pudo cerrar la conexión de pruebas.'));
   }
 }
 
@@ -315,6 +332,7 @@ async function esperar(condicion, ms, mensaje, proceso) {
 
 const argumentos = process.argv.slice(2);
 const conservar = argumentos.includes('--conservar');
+const opcionTarballs = argumentos.find((a) => a.startsWith('--tarballs='));
 const pedidos = argumentos.filter((a) => !a.startsWith('--'));
 const desconocidos = pedidos.filter((n) => !CAMINOS[n]);
 if (desconocidos.length) {
@@ -340,9 +358,12 @@ let fallas = 0;
 try {
   const carpetas = [...new Set(elegidos.flatMap((n) => CAMINOS[n].paquetes))];
   const proyecto = join(temporal, 'proyecto');
-  const tarballs = carpetas.length ? empaquetar(carpetas, join(temporal, 'tgz')) : {};
+  const verificados = opcionTarballs && leerTarballs(raiz, opcionTarballs.slice('--tarballs='.length));
+  const tarballs = verificados
+    ? Object.fromEntries(carpetas.map((carpeta) => [carpeta, verificados[carpeta]]))
+    : empaquetar(carpetas, join(temporal, 'tgz'));
   if (carpetas.length) {
-    console.log(`ok  empaquetados: ${carpetas.join(', ')}`);
+    console.log(`ok  tarballs ${verificados ? 'verificados' : 'empaquetados'}: ${carpetas.join(', ')}`);
     console.log(`ok  instalados en un proyecto vacío (${crearProyecto(proyecto, tarballs)})`);
   }
   for (const nombre of elegidos) {

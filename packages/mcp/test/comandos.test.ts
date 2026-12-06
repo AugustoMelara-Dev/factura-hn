@@ -138,7 +138,10 @@ describe('init --demo no toca una base con CAI reales', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fhn-init-'));
     await correr(['init', '--demo'], { cwd: dir });
     const db = new DatabaseSync(join(dir, 'factura-demo.db'));
-    db.prepare("INSERT INTO fhn_documentos (numero, identificador, correlativo, fecha_emision, estado, datos) VALUES ('000-003-01-00000001', '000-003-01', 1, '2026-11-24', 'EMITIDO', ?)").run(JSON.stringify({ cai: 'A1B2C3-D4E5F6-A1B2C3-D4E5F6-A1B2C3-D4' }));
+    db.prepare("INSERT INTO fhn_documentos (numero, identificador, correlativo, fecha_emision, estado, datos) VALUES ('000-003-01-00000001', '000-003-01', 1, '2026-11-24', 'EMITIDO', ?)").run(JSON.stringify({
+      cai: 'A1B2C3-D4E5F6-A1B2C3-D4E5F6-A1B2C3-D4',
+      estado: 'EMITIDO',
+    }));
     db.close();
     expect((await correr(['init', '--demo', '--forzar'], { cwd: dir })).err).toMatch(/tiene un CAI real/);
   });

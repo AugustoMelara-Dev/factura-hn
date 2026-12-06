@@ -42,6 +42,16 @@ describe('contenido (Arts. 10 y 11)', () => {
     expect(texto).toContain('Constructora Peña ??');
     expect(texto).toContain('Cemento ~ 42.5 kg');
   });
+
+  it('imprime el RTN de un cliente guardado con la identificación alternativa antigua', () => {
+    const antiguo: DocumentoFiscal = {
+      ...factura,
+      cliente: { nombreImpreso: 'Constructora Peña', identificacion: { tipo: 'RTN', numero: '99990000000002' } },
+    };
+    for (const formato of ['carta', 'ticket'] as const) {
+      expect(lineasPDF(antiguo, { formato }).join('\n')).toContain('RTN: 99990000000002');
+    }
+  });
 });
 
 describe('formatos', () => {

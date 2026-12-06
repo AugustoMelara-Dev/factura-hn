@@ -9,8 +9,8 @@
  * - Cada transacción abre con `BEGIN IMMEDIATE` (bloqueo de escritura desde el inicio), así que dos
  *   cajas, en el mismo proceso o en procesos distintos, se serializan y no repiten correlativos.
  *   Si la base está ocupada, espera de forma asíncrona y reintenta, sin bloquear el hilo.
- * - La base protege por sí misma lo que el SAR exige aunque alguien la edite a mano: los documentos no se
- *   borran, solo pasan de EMITIDO a ANULADO, y la serie nunca retrocede (disparadores).
+ * - Los disparadores protegen de cambios accidentales: los documentos no se borran, solo pasan
+ *   de EMITIDO a ANULADO, y la serie no retrocede. El acceso directo a SQLite es de confianza.
  *
  * @example
  * import Database from 'better-sqlite3';
@@ -49,9 +49,9 @@ export interface OpcionesAlmacenSQLite {
 }
 
 /** Versión del esquema creado por `ESQUEMA_SQLITE`. */
-export const VERSION_ESQUEMA_SQLITE = 2;
+export const VERSION_ESQUEMA_SQLITE = 4;
 
-/** Esquema idempotente. Se aplica al crear el almacén; puedes revisarlo o aplicarlo en tus migraciones. */
+/** Esquema idempotente. El almacén lo aplica de forma atómica; si lo aplicas manualmente, usa una transacción. */
 export const ESQUEMA_SQLITE = `
 CREATE TABLE IF NOT EXISTS fhn_series (
   identificador TEXT PRIMARY KEY,
@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS fhn_documentos (
 );
 CREATE INDEX IF NOT EXISTS fhn_documentos_fecha ON fhn_documentos (fecha_emision, numero);
 CREATE INDEX IF NOT EXISTS fhn_documentos_referencia ON fhn_documentos (json_extract(datos, '$.referencia.numero'));
+-- v4: último documento válido de una serie (al anular) sin recorrer la serie entera.
+CREATE INDEX IF NOT EXISTS fhn_documentos_serie_emitidos ON fhn_documentos (identificador, fecha_emision) WHERE estado = 'EMITIDO';
 -- Bitácora de auditoría: solo inserción.
 CREATE TABLE IF NOT EXISTS fhn_eventos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,13 +94,23 @@ CREATE INDEX IF NOT EXISTS fhn_eventos_identificador ON fhn_eventos (identificad
 -- Reglamento Art. 41: los documentos no se borran; uno emitido solo puede pasar a ANULADO.
 CREATE TRIGGER IF NOT EXISTS fhn_documentos_sin_borrar BEFORE DELETE ON fhn_documentos
 BEGIN SELECT RAISE(ABORT, 'factura-hn: los documentos fiscales no se borran (Art. 41)'); END;
+CREATE TRIGGER IF NOT EXISTS fhn_documentos_solo_emitir BEFORE INSERT ON fhn_documentos
+WHEN NEW.estado IS NOT 'EMITIDO' OR json_extract(NEW.datos, '$.estado') IS NOT 'EMITIDO'
+  OR json_type(NEW.datos, '$.anulacion') IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'factura-hn: un documento nuevo debe estar emitido (Art. 41)'); END;
 -- Al anular, el contenido del documento no cambia: solo «estado» y «anulacion» (Art. 41; Art. 53 num. 2).
 DROP TRIGGER IF EXISTS fhn_documentos_solo_anular;
 CREATE TRIGGER fhn_documentos_solo_anular BEFORE UPDATE ON fhn_documentos
-WHEN NOT (OLD.estado = 'EMITIDO' AND NEW.estado = 'ANULADO' AND NEW.numero = OLD.numero
+WHEN (OLD.estado = 'EMITIDO' AND NEW.estado = 'ANULADO' AND NEW.numero = OLD.numero
   AND NEW.identificador = OLD.identificador AND NEW.correlativo = OLD.correlativo
   AND NEW.fecha_emision = OLD.fecha_emision
-  AND json_remove(NEW.datos, '$.estado', '$.anulacion') = json_remove(OLD.datos, '$.estado', '$.anulacion'))
+  AND json_extract(NEW.datos, '$.estado') IS 'ANULADO'
+  AND json_type(NEW.datos, '$.anulacion') IS 'object'
+  AND json_type(NEW.datos, '$.anulacion.motivo') IS 'text'
+  AND length(trim(json_extract(NEW.datos, '$.anulacion.motivo'))) > 0
+  AND json_type(NEW.datos, '$.anulacion.fecha') IS 'text'
+  AND json_type(NEW.datos, '$.anulacion.hora') IS 'text'
+  AND json_remove(NEW.datos, '$.estado', '$.anulacion') IS json_remove(OLD.datos, '$.estado', '$.anulacion')) IS NOT 1
 BEGIN SELECT RAISE(ABORT, 'factura-hn: un documento emitido solo puede anularse (Art. 41)'); END;
 -- Un número consumido no se reutiliza: la serie nunca retrocede (la unicidad de fhn_documentos impide
 -- repetir). ultima_fecha sí puede bajar al anular un documento con fecha errónea.
@@ -106,6 +118,9 @@ DROP TRIGGER IF EXISTS fhn_series_solo_avanza;
 CREATE TRIGGER fhn_series_solo_avanza BEFORE UPDATE ON fhn_series
 WHEN OLD.ultimo IS NOT NULL AND (NEW.ultimo IS NULL OR NEW.ultimo < OLD.ultimo)
 BEGIN SELECT RAISE(ABORT, 'factura-hn: la serie de correlativos no retrocede'); END;
+CREATE TRIGGER IF NOT EXISTS fhn_series_sin_renombrar BEFORE UPDATE ON fhn_series
+WHEN NEW.identificador IS NOT OLD.identificador
+BEGIN SELECT RAISE(ABORT, 'factura-hn: el identificador de la serie no se modifica'); END;
 CREATE TRIGGER IF NOT EXISTS fhn_series_sin_borrar BEFORE DELETE ON fhn_series
 BEGIN SELECT RAISE(ABORT, 'factura-hn: las series no se borran'); END;
 CREATE TRIGGER IF NOT EXISTS fhn_eventos_sin_borrar BEFORE DELETE ON fhn_eventos
@@ -139,6 +154,8 @@ export class AlmacenSQLite implements AlmacenFiscal {
   private readonly wal: boolean;
   /** Se resuelve cuando el esquema está aplicado. Cada transacción la espera antes de empezar. */
   private apertura: Promise<void> = Promise.resolve();
+  /** Sentencias preparadas una vez por conexión y reutilizadas (SQLite las vuelve a preparar si cambia el esquema). */
+  private readonly sentencias = new Map<string, SentenciaSQLite>();
 
   constructor(
     private readonly db: BaseSQLite,
@@ -164,6 +181,8 @@ export class AlmacenSQLite implements AlmacenFiscal {
   private aplicarEsquema(): void {
     if (this.wal) this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
+    // SQLite solo ejecuta los disparadores DELETE de un REPLACE si la conexión los habilita.
+    this.db.exec('PRAGMA recursive_triggers = ON');
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.exec(ESQUEMA_SQLITE);
@@ -226,7 +245,13 @@ export class AlmacenSQLite implements AlmacenFiscal {
   }
 
   private tx(): TransaccionFiscal {
-    const db = this.db;
+    const db = {
+      prepare: (sql: string): SentenciaSQLite => {
+        let s = this.sentencias.get(sql);
+        if (!s) this.sentencias.set(sql, (s = this.db.prepare(sql)));
+        return s;
+      },
+    };
     return {
       async bloquearSerie(id: string): Promise<EstadoSerie> {
         db.prepare('INSERT OR IGNORE INTO fhn_series (identificador, ultimo, ultima_fecha) VALUES (?, NULL, NULL)').run(id);
@@ -261,7 +286,8 @@ export class AlmacenSQLite implements AlmacenFiscal {
         // La referencia cronológica es el último documento válido (Art. 43).
         db.prepare(
           `UPDATE fhn_series SET ultima_fecha = (
-             SELECT max(fecha_emision) FROM fhn_documentos WHERE identificador = ? AND estado = 'EMITIDO')
+             SELECT fecha_emision FROM fhn_documentos WHERE identificador = ? AND estado = 'EMITIDO'
+              ORDER BY fecha_emision DESC LIMIT 1)
            WHERE identificador = ?`,
         ).run(identificadorDeNumero(doc.numero), identificadorDeNumero(doc.numero));
       },

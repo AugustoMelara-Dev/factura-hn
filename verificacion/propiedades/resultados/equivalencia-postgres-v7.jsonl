@@ -1,0 +1,8 @@
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261903,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261902,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261905,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261908,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261906,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261904,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261907,"fallo":false}
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite ≡ Postgres (RLS, dos tenants por secuencia, reinicio con otro pool)","casos":2500,"saltados":0,"semilla":20261901,"fallo":false}

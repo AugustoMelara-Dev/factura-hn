@@ -43,6 +43,7 @@ import {
   renderizarTexto,
   TIPOS_DOCUMENTO,
   validarEntrada,
+  type AlmacenFiscal,
   type AutorizacionCAI,
   type DocumentoFiscal,
   type Emisor as EmisorCore,
@@ -50,7 +51,6 @@ import {
   type TransaccionFiscal,
 } from 'factura-hn';
 import { AlmacenPostgres, type TransaccionPostgres } from '@factura-hn/postgres';
-import { renderizarPDF } from '@factura-hn/pdf';
 import { ROL_POR_DEFECTO } from './esquema';
 import {
   CONSOLA_POR_DEFECTO,
@@ -68,6 +68,7 @@ import {
   type ProblemaApi,
 } from './errores';
 import { TENANT_DEMO, TENANT_LOCAL } from './operador';
+import { crearCachePDF } from './pdf';
 import { configDemo, ejemplosDemo, huellaOrigen, RUTA_ENTORNOS_DEMO, type ConfigDemo } from './demo';
 import { autorizacionDemo, EMISOR_DEMO } from 'factura-hn/demo';
 import { coincide, generarLlave, generarTokenMcp, leerLlave, type ModoTenant, type RolLlave } from './llaves';
@@ -111,15 +112,25 @@ export interface ConfigApi {
   demo?: ConfigDemo;
   /**
    * Cabecera que el proxy de confianza pone con la dirección del cliente (p. ej. `fly-client-ip` en Fly.io). Si se
-   * define, manda sobre `X-Forwarded-For`. Nunca se cree por defecto: sin proxy delante, la escribe el cliente.
+   * define, manda sobre `X-Forwarded-For`. Solo se cree si el socket viene de `redesIpCliente`: sin esa lista, la
+   * cabecera la puede escribir cualquiera y se ignora.
    */
   cabeceraIpCliente?: string;
+  /** Redes de los proxies cuyo `cabeceraIpCliente` se cree (IP o CIDR). Sin ellas, la cabecera se ignora. */
+  redesIpCliente?: readonly string[];
   /** Rol de base de datos sin BYPASSRLS con el que corre cada transacción. */
   rol?: string;
   cofre?: CofreSecretos;
   reloj?: () => Date;
   /** Solicitudes por segundo y ráfaga por llave, contadas solo con el secreto correcto. Por defecto 20 y 40. */
   limiteSolicitudes?: { porSegundo: number; rafaga: number };
+  /**
+   * Solicitudes por segundo y ráfaga por tenant, sumando todas sus llaves. Por defecto 200 y 400. Se aplica
+   * después de autenticar: un tenant no puede multiplicar el límite creando llaves.
+   */
+  limiteTenantSolicitudes?: { porSegundo: number; rafaga: number };
+  /** Solo pruebas: reemplaza `renderizarPDF` (para comprobar caché y concurrencia sin renderizar de verdad). */
+  renderPDF?: (doc: DocumentoFiscal, opciones: { formato?: 'carta' | 'ticket' }) => Promise<Uint8Array>;
   /**
    * Intentos de autenticación con llaves que este proceso aún no validó.
    * - `consultasSimultaneas` (por defecto 4): consultas a la base de llaves no validadas a la vez en el proceso;
@@ -177,6 +188,10 @@ export interface ConfigApi {
    * antes del documento que empieza pasado el tope, con `hayMas: true`; siempre trae al menos un documento.
    */
   maxBytesPagina?: number;
+  /** Llaves activas por tenant (por defecto 100). Al llegar, crear otra es 409 `LIMITE_LLAVES`. */
+  maxLlavesActivas?: number;
+  /** Webhooks por tenant, activos o no (por defecto 100). El tope de activos sigue siendo 20. */
+  maxWebhooksTotales?: number;
   /**
    * Con `modo: 'local'`, solo atiende llaves de los tenants `local` y `demo`; la de otro tenant recibe 403
    * `TENANT_FUERA_DEL_MODO_LOCAL`. Es la red de seguridad del modo local, de un solo negocio: `arrancar` (el servidor
@@ -218,6 +233,7 @@ interface LlaveAutenticada {
   id: string;
   nombre: string;
   modo: ModoTenant;
+  solo_mcp: boolean;
 }
 /** La llave activa de un prefijo, si la hay, y si el prefijo existe aunque la llave esté revocada o su tenant inactivo. */
 interface BusquedaLlave {
@@ -270,8 +286,21 @@ const respuestasError = respuestasDe(400, 401, 403, 413, 422, 429, 500);
 const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({ description, content: { 'application/json': { schema } } });
 const seguridad = [{ llave: [] }];
 
+/**
+ * `valor` con las claves de cada objeto en el orden de `molde` (las que no están en el molde, al final). Los valores
+ * son siempre los de `valor`.
+ */
+function enOrdenDe(valor: unknown, molde: unknown): unknown {
+  if (Array.isArray(valor)) return valor.map((v, i) => enOrdenDe(v, Array.isArray(molde) ? molde[i] : undefined));
+  if (valor === null || typeof valor !== 'object') return valor;
+  const v = valor as Record<string, unknown>;
+  const m = molde !== null && typeof molde === 'object' && !Array.isArray(molde) ? (molde as Record<string, unknown>) : {};
+  const claves = [...Object.keys(m).filter((k) => Object.hasOwn(v, k)), ...Object.keys(v).filter((k) => !Object.hasOwn(m, k))];
+  return Object.fromEntries(claves.map((k) => [k, enOrdenDe(v[k], m[k])]));
+}
+
 /** Rutas de la representación impresa de un documento emitido. */
-const conEnlaces = <R extends { documento: { numero: string } }>(r: R) => ({
+const conEnlaces =<R extends { documento: { numero: string } }>(r: R) => ({
   ...r,
   enlaces: {
     pdf: `/v1/documentos/${r.documento.numero}.pdf`,
@@ -308,6 +337,14 @@ function leerCursor<T>(cursor: string, valido: (v: unknown) => v is T): T {
   if (!valido(v)) throw new ErrorApi(400, 'CURSOR_INVALIDO', 'El cursor no es válido: usa el valor `siguiente` de la página anterior, sin cambios.');
   return v;
 }
+/** `limite` y la posición que trae el cursor de una lista paginada (400 `CURSOR_INVALIDO` si no es válida). */
+function leerPagina<T>(q: { limite?: number; cursor?: string }, valido: (v: unknown) => v is T) {
+  return { limite: q.limite ?? LIMITE_POR_DEFECTO, despues: q.cursor ? leerCursor(q.cursor, valido) : null };
+}
+/** Cursor `[microsegundos, id]` de las listas ordenadas por fecha de creación. */
+const esMicrosEId = (micros: RegExp, maximo: bigint, id: RegExp) => (v: unknown): v is [string, string] =>
+  Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && micros.test(v[0]) && BigInt(v[0]) <= maximo &&
+  typeof v[1] === 'string' && id.test(v[1]);
 /** De `limite + 1` filas, la página y el cursor de la siguiente si sobró una. */
 function paginar<F>(filas: F[], limite: number, llave: (f: F) => unknown) {
   const hayMas = filas.length > limite;
@@ -336,8 +373,13 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
   const rolBd = cfg.rol ?? ROL_POR_DEFECTO;
   const base = new AlmacenPostgres(cfg.pool, { rol: rolBd });
   const cofre = cfg.cofre ?? new CofreSecretos(null);
+  if (cfg.modo !== 'local' && !cofre.cifra) {
+    throw new Error('Este modo requiere un cofre de secretos con FHN_CLAVE_CIFRADO: no se guardan secretos de webhook en claro.');
+  }
   const reloj = cfg.reloj ?? (() => new Date());
   const limitador = new LimitadorSolicitudes(cfg.limiteSolicitudes?.porSegundo ?? 20, cfg.limiteSolicitudes?.rafaga ?? 40);
+  const limitadorTenant = new LimitadorSolicitudes(cfg.limiteTenantSolicitudes?.porSegundo ?? 200, cfg.limiteTenantSolicitudes?.rafaga ?? 400);
+  const cachePdf = crearCachePDF({ render: cfg.renderPDF });
   /** La cubeta de la llave como política del borrador: `q` fichas que se recuperan enteras en `w` segundos. */
   const politicaLimite = `"llave";q=${limitador.rafaga};w=${Math.max(1, Math.ceil(limitador.rafaga / limitador.porSegundo))}`;
   const li = cfg.limiteIntentos ?? {};
@@ -360,6 +402,8 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
   const guia = soluciones({ consola: cfg.consola ?? CONSOLA_POR_DEFECTO, modo: cfg.modo, hayDemo: cfg.hayDemo });
   /** La guía de un 422 fuera de `POST /v1/documentos`: sin reintentar con una Idempotency-Key que la ruta no lleva. */
   const guiaSinEmision = { ...guia, VALIDACION: 'Revisa `errores`: cada uno trae su código y su campo. Corrige y reintenta.' };
+  /** Un error de la API con su solución y el id de la solicitud. */
+  const responder = (c: Context<Env>, cuerpo: CuerpoError, estado: 400 | 415) => c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), estado);
   const conGuia = (p: ProblemaApi): ProblemaApi => conSolucion({ error: { codigo: '_', mensaje: '' }, errores: [p] }, guia).errores![0]!;
   const buscarLlave = (prefijo: string): Promise<BusquedaLlave> =>
     base.transaccion(async (t) => {
@@ -372,12 +416,13 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
   const registrar = cfg.registrar ?? ((m: string, e?: unknown) => console.error(m, e));
   // --- Modo demo: estado en memoria de este proceso (una sola réplica) ---
   const demo = cfg.modo === 'demo' ? (cfg.demo ?? configDemo()) : null;
-  const ipDe = (c: Context<Env>) => ipDeSolicitud(c, proxies, cfg.cabeceraIpCliente);
+  const ipDe = (c: Context<Env>) => ipDeSolicitud(c, proxies, cfg.cabeceraIpCliente, cfg.redesIpCliente ?? []);
   const maxCuerpo = demo?.maxCuerpo ?? 512 * 1024;
   const porMinuto = (n: number) => new LimitadorSolicitudes(n / 60, n);
   const demoGlobal = demo ? porMinuto(demo.solicitudesPorMinutoGlobal) : null;
   const demoPorEntorno = demo ? porMinuto(demo.solicitudesPorMinuto) : null;
   const demoCreaciones = demo ? porMinuto(demo.creacionesPorMinuto) : null;
+  let altasDemoEnCurso = 0;
   /** Freno en memoria por dirección antes de ir a la base: a lo sumo 3 intentos seguidos y luego uno cada 20 s. */
   const demoCreacionesPorIp = demo ? new LimitadorSolicitudes(1 / 20, 3) : null;
   /** Solicitudes de cada entorno en este proceso, para `solicitudesPorEntorno`. */
@@ -412,6 +457,23 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
 
   const maxBytesPagina = cfg.maxBytesPagina ?? demo?.maxBytesPagina ?? MAX_BYTES_PAGINA;
   if (!Number.isSafeInteger(maxBytesPagina) || maxBytesPagina < 1) throw new Error('maxBytesPagina debe ser un entero mayor que 0.');
+  const maxLlavesActivas = cfg.maxLlavesActivas ?? 100;
+  if (!Number.isSafeInteger(maxLlavesActivas) || maxLlavesActivas < 1) throw new Error('maxLlavesActivas debe ser un entero mayor que 0.');
+  const maxWebhooksTotales = cfg.maxWebhooksTotales ?? 100;
+  if (!Number.isSafeInteger(maxWebhooksTotales) || maxWebhooksTotales < 1) {
+    throw new Error('maxWebhooksTotales debe ser un entero mayor que 0.');
+  }
+  // La lista de documentos no es un reporte de período, pero puede traer 8 MiB por página. Se le da un cupo
+  // de concurrencia como el de los reportes: por llave, por tenant y en el proceso; el tope de bytes por página
+  // sigue siendo `maxBytesPagina`.
+  const paginasDocumentos = new ReportesEnCurso({
+    porLlave: 2,
+    porTenant: 4,
+    proceso: Math.max(1, Math.floor((cfg.pool.options?.max ?? 10) / 4)),
+  });
+  const tenantDeSesion = (c: Context) => (c.get('sesion') as Sesion).tenant;
+  const prefijoDeSesion = (c: Context) => (c.get('sesion') as Sesion).prefijo;
+  const limitePaginas = paginasDocumentos.middleware(tenantDeSesion, prefijoDeSesion);
   const ultimoUso = new Map<string, number>();
 
   const app = new OpenAPIHono<Env>({
@@ -428,7 +490,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
           },
           errores: detalles,
         };
-        return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 400);
+        return responder(c, cuerpo, 400);
       }
       return undefined;
     },
@@ -458,8 +520,16 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
   app.use('*', async (c, next) => {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
     c.header('Cache-Control', 'no-store');
     c.header('Referrer-Policy', 'no-referrer');
+    // Una escritura puede descubrir el vencimiento después de la admisión. Un 401 o un 413 nunca publica
+    // el modo del tenant ni la cuota de la llave, incluso si se produjo después de autenticarse.
+    if (c.res.status === 401 || c.res.status === 413) {
+      c.header('FacturaHN-Modo', undefined);
+      c.header('RateLimit', undefined);
+      c.header('RateLimit-Policy', undefined);
+    }
     // Todo JSON sale con `charset=utf-8`, también los errores, el 404, /salud y /openapi.json. Sin él, Windows
     // PowerShell 5.1 (Invoke-RestMethod) lee el cuerpo como Latin-1 y «Café» llega como «CafÃ©».
     if (/^application\/json\s*$/i.test(c.res.headers.get('content-type') ?? '')) c.header('Content-Type', TIPO_JSON);
@@ -520,14 +590,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       // El validador de Hono rechaza en texto plano un cuerpo que no es JSON: se responde con la forma de error de la API.
       // Solo ese caso; cualquier otro HTTPException sigue con su respuesta.
       if (e.status === 400 && e.message === MENSAJE_JSON_MAL_FORMADO) {
-        const cuerpo: CuerpoError = { error: { codigo: 'JSON_INVALIDO', mensaje: 'El cuerpo no es JSON válido: revisa comillas, comas y llaves.' } };
-        return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 400);
+        return responder(c, { error: { codigo: 'JSON_INVALIDO', mensaje: 'El cuerpo no es JSON válido: revisa comillas, comas y llaves.' } }, 400);
       }
       // El validador de Hono responde 415 en texto plano a un cuerpo sin `Content-Type: application/json`: también con
       // la forma de error de la API.
       if (e.status === 415) {
-        const cuerpo: CuerpoError = { error: { codigo: 'TIPO_DE_CONTENIDO', mensaje: 'El cuerpo debe ser JSON: envía la cabecera Content-Type: application/json.' } };
-        return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 415);
+        return responder(c, { error: { codigo: 'TIPO_DE_CONTENIDO', mensaje: 'El cuerpo debe ser JSON: envía la cabecera Content-Type: application/json.' } }, 415);
       }
       return e.getResponse();
     }
@@ -535,8 +603,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     // solicitud, no del servidor. Los esquemas ya rechazan los caracteres de control donde el texto va directo a la base.
     const sqlstate = (e as { code?: unknown }).code;
     if (sqlstate === '22021' || sqlstate === '22P05') {
-      const cuerpo: CuerpoError = { error: { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Un texto de la solicitud tiene un carácter que no se puede guardar (p. ej. U+0000).' } };
-      return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 400);
+      return responder(c, { error: { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Un texto de la solicitud tiene un carácter que no se puede guardar (p. ej. U+0000).' } }, 400);
     }
     registrar(`Error interno (solicitud ${c.get('idLog')})`, e);
     return c.json<CuerpoError>(conSolicitud(c, { error: { codigo: 'ERROR_INTERNO', mensaje: 'Error interno. Se registró para revisión.' } }), 500);
@@ -581,15 +648,16 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         if (espera > 0) throw new ErrorApi(429, 'DEMO_LIMITE_ENTORNOS', 'Se crearon demasiados entornos de prueba. Espera y reintenta.', { reintentarEn: espera });
       };
       limite(demoCreacionesPorIp!.tomar(ip));
-      // El cupo global por minuto se mira aquí y se gasta solo si el entorno se crea: los intentos que la base rechaza
-      // (dirección sin cupo) no lo consumen, así unas pocas direcciones no bloquean a todos.
-      limite(demoCreaciones!.espera('global'));
       const creado = reloj();
       const expira = new Date(creado.getTime() + demo.horas * 3_600_000);
       const tenant = `demo-${randomBytes(8).toString('hex')}`;
       const llave = generarLlave('prueba');
       const mcp = demo.urlMcp ? generarTokenMcp('prueba') : null;
-      const r = await base.paraTenant(tenant).transaccion(async (t) => {
+      // La reserva no consume fichas cuando la base rechaza el alta. Mientras espera la transacción, las demás
+      // solicitudes sí cuentan esa reserva al comprobar si tienen espacio.
+      limite(demoCreaciones!.espera('global', altasDemoEnCurso));
+      altasDemoEnCurso++;
+      const crear = () => base.paraTenant(tenant).transaccion(async (t) => {
         const tx = comoTransaccionPostgres(t);
         const cupo = (await tx.consulta<{ estado: string; reintentar_en: number }>(
           'SELECT estado, reintentar_en FROM fhn_api_crear_entorno_demo($1, $2, $3, $4, $5, $6, $7, $8)',
@@ -597,11 +665,15 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         )).rows[0]!;
         if (cupo.estado !== 'ok') return cupo;
         await tx.consulta('INSERT INTO api_emisores (tenant, datos) VALUES ($1, $2)', [tenant, JSON.stringify(EMISOR_DEMO)]);
-        await tx.consulta("INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre) VALUES ($1, $2, $3, 'admin', 'Visitante (demo)')", [llave.prefijo, tenant, llave.hash]);
-        // El token del MCP va en una URL: solo puede ser de una llave de caja (emite en 000-001, no anula ni administra).
+        await tx.consulta(
+          "INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, solo_mcp) VALUES ($1, $2, $3, 'admin', 'Visitante (demo)', false)",
+          [llave.prefijo, tenant, llave.hash],
+        );
+        // El token del MCP va en una URL: solo puede ser de una llave de caja (emite en 000-001, no anula ni administra),
+        // y además solo llama a las operaciones de las herramientas del conector (solo_mcp).
         if (mcp) {
           await tx.consulta(
-            "INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, establecimiento, punto_emision) VALUES ($1, $2, $3, 'caja', 'MCP remoto (demo)', '000', '001')",
+            "INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, establecimiento, punto_emision, solo_mcp) VALUES ($1, $2, $3, 'caja', 'MCP remoto (demo)', '000', '001', true)",
             [mcp.prefijo, tenant, mcp.hash],
           );
         }
@@ -613,13 +685,19 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         await bitacora(tx, 'demo', 'llave.creada', { prefijo: llave.prefijo, rol: 'admin', modo: 'prueba', ...(mcp ? { mcp: mcp.prefijo } : {}) });
         return cupo;
       });
+      let r: Awaited<ReturnType<typeof crear>>;
+      try {
+        r = await crear();
+        if (r.estado === 'ok') demoCreaciones!.tomar('global');
+      } finally {
+        altasDemoEnCurso--;
+      }
       if (r.estado === 'pausado') throw errorPausa();
       if (r.estado !== 'ok') {
         throw new ErrorApi(429, 'DEMO_LIMITE_ENTORNOS', r.estado === 'por_origen'
           ? `Ya creaste ${demo.entornosPorIp} entornos de prueba en las últimas 24 horas. Usa uno de ellos o espera.`
           : 'Hay demasiados entornos de prueba abiertos en este momento. Reintenta más tarde.', { reintentarEn: r.reintentar_en });
       }
-      demoCreaciones!.tomar('global');
       demoExpira.set(tenant, expira.getTime());
       const urlApi = demo.urlApi ?? new URL(c.req.url).origin;
       const urlMcp = mcp ? `${demo.urlMcp}/${mcp.token}` : null;
@@ -801,7 +879,20 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     if (cfg.modo === 'local' && cfg.soloTenantsLocales && fila.tenant !== TENANT_LOCAL && fila.tenant !== TENANT_DEMO) {
       throw new ErrorApi(403, 'TENANT_FUERA_DEL_MODO_LOCAL', 'Este servidor corre en modo local, para un solo negocio, y la llave es de otro tenant.');
     }
+    if (fila.solo_mcp) {
+      const { method, path } = c.req;
+      const permitido = method === 'GET'
+        ? /^(?:\/v1\/(?:sesion|autorizaciones|libro-ventas)|\/v1\/documentos\/\d{3}-\d{3}-\d{2}-\d{8}|\/v1\/autorizaciones\/[^/]+\/estado)$/.test(path)
+        : method === 'POST' && /^(?:\/v1\/(?:documentos|autorizaciones)|\/v1\/documentos\/\d{3}-\d{3}-\d{2}-\d{8}\/anular)$/.test(path);
+      if (!permitido) throw new ErrorApi(403, 'DEMO_NO_DISPONIBLE', 'La llave del conector solo puede llamar a las operaciones de sus herramientas.');
+    }
     await exigirDemo(c, fila.tenant, fila.modo);
+    // Cubeta del tenant, sumando todas sus llaves. Va después de la autenticación y de los límites de la demo:
+    // un tenant no multiplica el límite creando más llaves.
+    const esperaTenant = limitadorTenant.tomar(fila.tenant);
+    if (esperaTenant > 0) {
+      throw new ErrorApi(429, 'DEMASIADAS_SOLICITUDES', 'Demasiadas solicitudes de este tenant. Espera y reintenta.', { reintentarEn: esperaTenant });
+    }
     if (!conocida) {
       verificadas.set(prefijo, fila.hash);
       if (verificadas.size > 10_000) verificadas.delete(verificadas.keys().next().value!);
@@ -850,6 +941,35 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
 
   const sesion = (c: Context<Env>) => c.get('sesion');
   const almacenDe = (c: Context<Env>) => base.paraTenant(sesion(c).tenant);
+  const exigirDemoVigenteParaEscritura = async (tx: TransaccionPostgres) => {
+    if (!demo) return;
+    // La purga toma el mismo candado antes de borrar. La consulta debe venir después del candado para observar
+    // el estado que dejó una purga concurrente. El candado se conserva hasta el fin de la mutación.
+    await tx.consulta("SELECT pg_advisory_xact_lock(hashtextextended('fhn-api-demo-life:' || $1, 0))", [tx.tenant]);
+    const r = await tx.consulta<{ expira: Date }>('SELECT expira FROM api_demo_entornos WHERE tenant = $1', [tx.tenant]);
+    if (!r.rows[0] || r.rows[0].expira.getTime() <= reloj().getTime()) {
+      throw new ErrorApi(401, 'ENTORNO_VENCIDO', 'Este entorno de prueba venció y se borra con todos sus datos.');
+    }
+  };
+  const almacenDeEscritura = (c: Context<Env>): AlmacenFiscal => ({
+    transaccion: (fn) => almacenDe(c).transaccion(async (t) => {
+      await exigirDemoVigenteParaEscritura(comoTransaccionPostgres(t));
+      return fn(t);
+    }),
+  });
+  /** Punto de emisión de una llave de caja; falla cerrado si la llave vieja no tiene uno completo. */
+  const puntoDeCaja = (c: Context<Env>): string => {
+    const s = sesion(c);
+    if (!s.establecimiento || !s.puntoEmision) {
+      throw new ErrorApi(403, 'CAJA_SIN_PUNTO', 'Esta llave de caja no está atada a un punto de emisión; crea otra con establecimiento y punto de emisión.');
+    }
+    return `${s.establecimiento}-${s.puntoEmision}`;
+  };
+  // Solo la lista de documentos; `/v1/documentos/{archivo}` (PDF, HTML, TXT) tiene su propio cupo.
+  app.use('/v1/documentos', async (c, next) => {
+    if (c.req.method !== 'GET' || c.req.path !== '/v1/documentos') return next();
+    return limitePaginas(c, next);
+  });
   // La bitácora apoya los controles de auditoría del Art. 53 num. 2; el operador es opcional y no lo exige el
   // Reglamento. El actor es el id interno de la llave, con su rol y nombre al momento de la operación.
   const actor = (c: Context<Env>) => {
@@ -882,8 +1002,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     if (sesion(c).rol !== 'admin') throw new ErrorApi(403, 'SOLO_ADMIN', 'Esta operación requiere una llave con rol admin.');
   };
   /** Una transacción del tenant de la sesión con acceso SQL a las tablas de la API. */
-  const enTenant = <T>(c: Context<Env>, fn: (tx: TransaccionPostgres) => Promise<T>) =>
-    almacenDe(c).transaccion((t) => fn(comoTransaccionPostgres(t)));
+  const enTenant = <T>(c: Context<Env>, fn: (tx: TransaccionPostgres) => Promise<T>, escribir = c.req.method !== 'GET' && c.req.method !== 'HEAD') =>
+    (escribir ? almacenDeEscritura(c) : almacenDe(c)).transaccion((t) => fn(comoTransaccionPostgres(t)));
+  const usoTotalDemo = async (tx: TransaccionPostgres) => {
+    const { rows } = await tx.consulta<{ total: string }>('SELECT coalesce(sum(documentos), 0) AS total FROM api_uso WHERE tenant = $1', [tx.tenant]);
+    return Number(rows[0]!.total);
+  };
   const bitacora = (tx: TransaccionPostgres, quien: string, accion: string, detalle: Record<string, unknown> = {}, operador?: string) =>
     tx.consulta('INSERT INTO api_bitacora (tenant, actor, accion, detalle, operador) VALUES ($1, $2, $3, $4, $5)', [tx.tenant, quien, accion, JSON.stringify(detalle), operador ?? null]);
   const libroWebhooks: LibroContable = {
@@ -1021,21 +1145,34 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         const mensaje = `El CAI ${cuerpo.cai} es ficticio y el tenant «${tenant}» es de producción: no acepta CAI ficticios. Para probar, usa un tenant de prueba (llave fhn_test_).`;
         throw new ErrorApi(422, 'CAI_DE_PRUEBA', mensaje, { errores: [{ codigo: 'CAI_DE_PRUEBA', mensaje, campo: 'cai' }] });
       }
-      const { autorizacion: a, advertencias } = await registrarAutorizacionConAvisos(almacenDe(c), cuerpo, { reloj, actor: actor(c), operador: operadorDe(c, undefined) });
+      const { autorizacion: a, advertencias } = await registrarAutorizacionConAvisos(almacenDeEscritura(c), cuerpo, { reloj, actor: actor(c), operador: operadorDe(c, undefined) });
       return c.json({ autorizacion: a as unknown as z.infer<typeof S.Autorizacion>, advertencias }, 201);
     },
   );
 
   app.openapi(
     createRoute({
-      method: 'get', path: '/v1/autorizaciones', operationId: 'listarAutorizaciones', tags: ['Autorizaciones'], security: seguridad, summary: 'Autorizaciones registradas',
-      responses: { 200: json(S.pagina('autorizaciones', S.Autorizacion), 'Lista'), ...respuestasDe(401, 403, 429, 500) },
+      method: 'get', path: '/v1/autorizaciones', operationId: 'listarAutorizaciones', tags: ['Autorizaciones'], security: seguridad, summary: 'Autorizaciones registradas (paginadas)',
+      request: { query: z.object(S.Paginacion) },
+      responses: { 200: json(S.pagina('autorizaciones', S.Autorizacion), 'Una página'), ...respuestasDe(400, 401, 403, 429, 500) },
     }),
     async (c) => {
-      const lista = await enTenant(c, async (tx) =>
-        (await tx.consulta<{ datos: AutorizacionCAI }>('SELECT datos FROM fhn_autorizaciones WHERE tenant = $1 ORDER BY identificador, rango_inicial', [tx.tenant])).rows.map((f) => f.datos),
-      );
-      return c.json({ autorizaciones: lista as unknown as z.infer<typeof S.Autorizacion>[], hayMas: false, siguiente: null }, 200);
+      const punto = sesion(c).rol === 'caja' ? puntoDeCaja(c) : null;
+      const { limite, despues } = leerPagina(c.req.valid('query'), (v): v is [string, string, string] =>
+        Array.isArray(v) && v.length === 3 && typeof v[0] === 'string' && IDENTIFICADOR.test(v[0]) &&
+        typeof v[1] === 'string' && /^\d{1,9}$/.test(v[1]) && typeof v[2] === 'string' && v[2].length <= 60);
+      const filas = await enTenant(c, async (tx) => {
+        const params: unknown[] = [tx.tenant];
+        let sql = 'SELECT datos, identificador, rango_inicial, cai FROM fhn_autorizaciones WHERE tenant = $1';
+        if (punto) sql += ` AND left(identificador, 7) = $${params.push(punto)}`;
+        if (despues) {
+          sql += ` AND (identificador, rango_inicial, cai) > ($${params.push(despues[0])}, $${params.push(Number(despues[1]))}::int, $${params.push(despues[2])})`;
+        }
+        sql += ` ORDER BY identificador, rango_inicial, cai LIMIT $${params.push(limite + 1)}`;
+        return (await tx.consulta<{ datos: AutorizacionCAI; identificador: string; rango_inicial: number; cai: string }>(sql, params)).rows;
+      });
+      const { elementos, hayMas, siguiente } = paginar(filas, limite, (f) => [f.identificador, String(f.rango_inicial), f.cai]);
+      return c.json({ autorizaciones: elementos.map((f) => f.datos) as unknown as z.infer<typeof S.Autorizacion>[], hayMas, siguiente }, 200);
     },
   );
 
@@ -1048,11 +1185,13 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     }),
     async (c) => {
       const cai = normalizarCAI(c.req.valid('param').cai);
+      const punto = sesion(c).rol === 'caja' ? puntoDeCaja(c) : null;
       // Un NUL no cabe en un texto de Postgres (la consulta fallaría con 500): ese CAI no puede estar registrado.
       if (cai.includes('\u0000')) throw new ErrorApi(404, 'NO_ENCONTRADO', 'Autorización no encontrada.');
       const r = await enTenant(c, async (tx) => {
         const a = (await tx.consulta<{ datos: AutorizacionCAI; identificador: string }>('SELECT datos, identificador FROM fhn_autorizaciones WHERE tenant = $1 AND cai = $2', [tx.tenant, cai])).rows[0];
         if (!a) return null;
+        if (punto && !a.identificador.startsWith(`${punto}-`)) return null;
         const s = (await tx.consulta<{ ultimo: number | null }>('SELECT ultimo FROM fhn_series WHERE tenant = $1 AND identificador = $2', [tx.tenant, a.identificador])).rows[0];
         // Una demo de un punto que ya tiene una autorización real (de cualquier tipo) está retirada: un punto pasa de prueba a real, nunca al revés.
         let puntoConReal = false;
@@ -1088,7 +1227,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       const s = sesion(c);
       const hoy = fechaHonduras(reloj());
       const cajaCompleta = s.establecimiento && s.puntoEmision ? `${s.establecimiento}-${s.puntoEmision}` : null;
-      const { emisor, filas, documentosDelMes } = await enTenant(c, async (tx) => {
+      const { emisor, filas, documentosDelMes, usados } = await enTenant(c, async (tx) => {
         const emisor = await leerEmisor(tx);
         const params: unknown[] = [tx.tenant];
         let sql = `SELECT a.identificador, a.datos, s.ultimo FROM fhn_autorizaciones a
@@ -1098,7 +1237,8 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         else if (s.rol === 'caja') sql += ' AND false';
         const filas = (await tx.consulta<{ identificador: string; datos: AutorizacionCAI; ultimo: number | null }>(`${sql} ORDER BY a.identificador, a.rango_inicial`, params)).rows;
         const uso = await tx.consulta<{ documentos: number }>('SELECT documentos FROM api_uso WHERE tenant = $1 AND mes = $2', [tx.tenant, hoy.slice(0, 7)]);
-        return { emisor, filas, documentosDelMes: uso.rows[0]?.documentos ?? 0 };
+        const documentosDelMes = uso.rows[0]?.documentos ?? 0;
+        return { emisor, filas, documentosDelMes, usados: demo ? await usoTotalDemo(tx) : documentosDelMes };
       });
 
       const porSerie = new Map<string, { auts: AutorizacionCAI[]; ultimo: number | null }>();
@@ -1150,8 +1290,10 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
           pendientes.push(conGuia({ codigo: 'SIN_AUTORIZACION', mensaje: 'No hay ninguna autorización (CAI) registrada (Arts. 59-61).' }));
         }
       }
-      if (s.limiteMensual !== null && documentosDelMes >= s.limiteMensual) {
-        pendientes.push(conGuia({ codigo: 'LIMITE_MENSUAL', mensaje: `Se alcanzó el límite de ${s.limiteMensual} documentos del mes.` }));
+      if (s.limiteMensual !== null && usados >= s.limiteMensual) {
+        pendientes.push(conGuia(demo
+          ? { codigo: 'DEMO_LIMITE_DOCUMENTOS', mensaje: `Este entorno de prueba ya emitió sus ${s.limiteMensual} documentos.` }
+          : { codigo: 'LIMITE_MENSUAL', mensaje: `Se alcanzó el límite de ${s.limiteMensual} documentos del mes.` }));
       }
 
       return c.json({
@@ -1220,9 +1362,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       let puntoEmision = cuerpo.puntoEmision;
       // Falla cerrado: una llave de caja sin punto de emisión completo (creada a mano o con la consola sin
       // --caja) no emite en la caja que pida el cuerpo.
-      if (s.rol === 'caja' && !(s.establecimiento && s.puntoEmision)) {
-        throw new ErrorApi(403, 'CAJA_SIN_PUNTO', 'Esta llave de caja no está atada a un punto de emisión; crea otra con establecimiento y punto de emisión.');
-      }
+      if (s.rol === 'caja') puntoDeCaja(c);
       if (s.establecimiento && s.puntoEmision) {
         if ((establecimiento && establecimiento !== s.establecimiento) || (puntoEmision && puntoEmision !== s.puntoEmision)) {
           throw new ErrorApi(403, 'CAJA_NO_AUTORIZADA', `Esta llave emite solo en ${s.establecimiento}-${s.puntoEmision}.`);
@@ -1239,6 +1379,23 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         throw new ErrorApi(400, 'OPERADOR_REQUERIDO', 'imprimirOperador requiere un operador (campo operador o cabecera X-Operador).');
       }
       const documento = imprimirOperador ? { ...cuerpo.documento, operador } : cuerpo.documento;
+      // Una caja solo emite notas sobre documentos de su propio punto. La referencia es otra entrada de la
+      // solicitud: fijar el punto de la nota no basta. Se rechaza antes de la huella y de emitir, así que no
+      // consume correlativo ni guarda la clave de idempotencia.
+      const tipoDocumento = documento.tipoDocumento ?? '01';
+      if (s.rol === 'caja' && (tipoDocumento === '06' || tipoDocumento === '07') && documento.referencia) {
+        const punto = `${establecimiento}-${puntoEmision}`;
+        if (!documento.referencia.numero.startsWith(`${punto}-`)) {
+          throw new ErrorApi(
+            403,
+            'CAJA_REFERENCIA_OTRO_PUNTO',
+            `Esta llave de caja solo puede referenciar documentos de ${punto}. Una nota sobre otro punto requiere una llave admin.`,
+          );
+        }
+      }
+      // Cada caja tiene su propio ámbito. Las respuestas históricas sin ámbito solo se reutilizan desde
+      // el punto que figura en el documento, incluso después de compactarlas.
+      const ambito = s.rol === 'caja' ? `${establecimiento}-${puntoEmision}` : '';
       // El operador solo cambia el documento si se imprime: un reintento de otro cajero con la misma clave no es
       // otra venta.
       const huella = createHash('sha256')
@@ -1258,19 +1415,34 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
           const doc = await almacen.transaccion((tx) => tx.buscarDocumento(numero));
           if (!doc) throw new Error(`Idempotencia: el documento ${numero} de una clave compactada no está en el almacén.`);
           respuestaPrevia = { documento: doc };
+        } else if (respuestaPrevia.documento) {
+          // La copia va en jsonb, que reordena las claves. Se devuelven en el orden del documento fiscal (columna
+          // json, el mismo de la respuesta original) para que la respuesta repetida sea idéntica byte a byte.
+          const previo = respuestaPrevia.documento as { numero: string };
+          const doc = await almacen.transaccion((tx) => tx.buscarDocumento(previo.numero));
+          if (doc) respuestaPrevia = { documento: enOrdenDe(previo, doc) };
         }
         c.header('Idempotency-Replayed', 'true');
         return c.json(conEnlaces(respuestaPrevia as { documento: { numero: string } }) as unknown as z.infer<typeof S.RespuestaEmision>, 201);
       };
-      const buscarPrevia = () =>
-        enTenant(c, async (tx) => (await tx.consulta<{ huella: string; codigo: number; respuesta: unknown }>(
-          'SELECT huella, codigo, respuesta FROM api_idempotencia WHERE tenant = $1 AND clave = $2', [tx.tenant, clave],
-        )).rows[0]);
+      const buscarPrevia = async (tx: TransaccionPostgres) => (await tx.consulta<{
+        huella: string; codigo: number; respuesta: unknown;
+      }>(
+        `SELECT huella, codigo, respuesta FROM api_idempotencia
+          WHERE tenant = $1 AND clave = $2 AND (
+            punto = $3 OR (punto = '' AND $3 <> '' AND
+              left(coalesce(respuesta #>> '{documento,numero}', respuesta ->> 'numero'), 7) = $3)
+          )
+          ORDER BY (punto = $3) DESC LIMIT 1`,
+        [tx.tenant, clave, ambito],
+      )).rows[0];
 
-      const previa = await buscarPrevia();
+      // Una sola lectura previa: la respuesta ya guardada de esta clave o, si no hay, el emisor.
+      const { previa, emisor } = await enTenant(c, async (tx) => {
+        const p = await buscarPrevia(tx);
+        return { previa: p, emisor: p ? null : await leerEmisor(tx) };
+      }, false);
       if (previa) return repetir(previa);
-
-      const emisor = await enTenant(c, leerEmisor);
       if (!emisor) throw new ErrorApi(409, 'SIN_EMISOR', 'Registra primero el emisor (POST /v1/emisores).');
       const { direccionesEstablecimiento, ...datosEmisor } = emisor.datos;
       const emisorDoc: EmisorCore = {
@@ -1279,10 +1451,24 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       };
 
       const CONFLICTO = Symbol('conflicto');
+      let ganadora: Awaited<ReturnType<typeof buscarPrevia>>;
+      const almacenEmision: AlmacenFiscal = {
+        transaccion: (fn) => almacenDeEscritura(c).transaccion(async (t) => {
+          const tx = comoTransaccionPostgres(t);
+          // El ámbito histórico se comparte con admin. Usa el mismo candado para comprobarlo
+          // antes de que el núcleo evalúe rangos, saldos y otros datos que el primer intento pudo cambiar.
+          await tx.consulta('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            JSON.stringify(['fhn-api-idempotencia', tx.tenant, clave]),
+          ]);
+          ganadora = await buscarPrevia(tx);
+          if (ganadora) throw CONFLICTO;
+          return fn(t);
+        }),
+      };
       let respuesta: { documento: DocumentoFiscal } | null = null;
       try {
         await emitir({ ...documento, emisor: emisorDoc }, {
-          almacen,
+          almacen: almacenEmision,
           establecimiento,
           puntoEmision,
           actor: actor(c),
@@ -1300,21 +1486,25 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
             }
             const tx = comoTransaccionPostgres(t);
             respuesta = { documento: doc };
-            const r = await tx.consulta(
-              'INSERT INTO api_idempotencia (tenant, clave, huella, codigo, respuesta) VALUES ($1, $2, $3, 201, $4) ON CONFLICT DO NOTHING',
-              [tx.tenant, clave, huella, JSON.stringify(respuesta)],
-            );
-            // Otra solicitud con la misma clave ganó la carrera: se revierte esta emisión (el número no se consume).
-            if (r.rowCount === 0) throw CONFLICTO;
+            // La clave y el uso del mes en una sentencia: el uso solo sube si la clave entró.
             const mes = doc.fechaEmision.slice(0, 7);
             const uso = await tx.consulta<{ documentos: number }>(
-              `INSERT INTO api_uso (tenant, mes, documentos) VALUES ($1, $2, 1)
+              `WITH clave AS (
+                 INSERT INTO api_idempotencia (tenant, punto, clave, huella, codigo, respuesta) VALUES ($1, $2, $3, $4, 201, $5)
+                 ON CONFLICT DO NOTHING RETURNING tenant)
+               INSERT INTO api_uso (tenant, mes, documentos) SELECT tenant, $6, 1 FROM clave
                ON CONFLICT (tenant, mes) DO UPDATE SET documentos = api_uso.documentos + 1 RETURNING documentos`,
-              [tx.tenant, mes],
+              [tx.tenant, ambito, clave, huella, JSON.stringify(respuesta), mes],
             );
-            if (demo && s.limiteMensual !== null && uso.rows[0]!.documentos > s.limiteMensual) {
+            // Otra solicitud con la misma clave ganó la carrera: se revierte esta emisión (el número no se consume).
+            if (uso.rowCount === 0) throw CONFLICTO;
+            // El entorno demo tiene un cupo de por vida. Suma también los meses de entornos ya existentes.
+            const usados = demo && s.limiteMensual !== null
+              ? await usoTotalDemo(tx)
+              : uso.rows[0]!.documentos;
+            if (demo && s.limiteMensual !== null && usados > s.limiteMensual) {
               throw new ErrorApi(429, 'DEMO_LIMITE_DOCUMENTOS', `Este entorno de prueba ya emitió sus ${s.limiteMensual} documentos.`, {
-                reintentarEn: segundosHasta((await expiraDe(s.tenant)) ?? reloj().getTime() + 3_600_000),
+                reintentarEn: segundosHasta(demoExpira.get(s.tenant) ?? reloj().getTime() + 3_600_000),
               });
             }
             if (s.limiteMensual !== null && uso.rows[0]!.documentos > s.limiteMensual) {
@@ -1338,9 +1528,9 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         });
       } catch (e) {
         if (e !== CONFLICTO) throw e;
-        const ganadora = await buscarPrevia();
-        if (!ganadora) throw e;
-        return repetir(ganadora);
+        const confirmada = ganadora ?? await enTenant(c, buscarPrevia, false);
+        if (!confirmada) throw e;
+        return repetir(confirmada);
       }
       return c.json(conEnlaces(respuesta!) as unknown as z.infer<typeof S.RespuestaEmision>, 201);
     },
@@ -1357,12 +1547,17 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     }),
     async (c) => {
       const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
-      const despues = q.cursor ? leerCursor(q.cursor, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && esFechaCursor(v[0]) && typeof v[1] === 'string' && v[1].length <= 40) : null;
+      const s = sesion(c);
+      const punto = s.rol === 'caja' ? puntoDeCaja(c) : null;
+      if (punto && q.identificador && !q.identificador.startsWith(`${punto}-`)) {
+        throw new ErrorApi(403, 'CAJA_NO_AUTORIZADA', `Esta llave de caja solo consulta documentos de ${punto}.`);
+      }
+      const { limite, despues } = leerPagina(q, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && esFechaCursor(v[0]) && typeof v[1] === 'string' && v[1].length <= 40);
       const { filas, traidas } = await enTenant(c, async (tx) => {
         const params: unknown[] = [tx.tenant, q.desde, q.hasta];
         let sql = 'SELECT fecha_emision::text AS fecha, numero, datos, octet_length(datos::text) AS bytes FROM fhn_documentos WHERE tenant = $1 AND fecha_emision >= $2 AND fecha_emision <= $3';
         if (q.identificador) sql += ` AND identificador = $${params.push(q.identificador)}`;
+        if (punto) sql += ` AND left(identificador, 7) = $${params.push(punto)}`;
         if (despues) sql += ` AND (fecha_emision, numero) > ($${params.push(despues[0])}::date, $${params.push(despues[1])})`;
         sql += ` ORDER BY fecha_emision, numero LIMIT $${params.push(limite + 1)}`;
         // Tope de bytes por página (API4): la página corta antes del documento que empieza pasado `maxBytesPagina`
@@ -1413,18 +1608,20 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     async (c) => {
       const m = /^(\d{3}-\d{3}-\d{2}-\d{8})(?:\.(pdf|html|txt))?$/.exec(c.req.valid('param').archivo);
       if (!m) throw new ErrorApi(404, 'NO_ENCONTRADO', 'Número de documento inválido (NNN-NNN-TT-NNNNNNNN).');
+      const punto = sesion(c).rol === 'caja' ? puntoDeCaja(c) : null;
+      if (punto && !m[1]!.startsWith(`${punto}-`)) throw new ErrorApi(404, 'NO_ENCONTRADO', `No existe el documento ${m[1]}.`);
       const doc = await almacenDe(c).transaccion((tx) => tx.buscarDocumento(m[1]!));
       if (!doc) throw new ErrorApi(404, 'NO_ENCONTRADO', `No existe el documento ${m[1]}.`);
       const q = c.req.valid('query');
       switch (m[2]) {
         case 'pdf': {
-          const pdf = await renderizarPDF(doc, { formato: q.formato });
+          const pdf = await cachePdf.renderizar(sesion(c).tenant, doc, { formato: q.formato });
           return c.body(pdf as unknown as ArrayBuffer, 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${doc.numero}.pdf"` });
         }
         case 'html':
           return c.body(renderizarHTML(doc), 200, {
             'Content-Type': 'text/html; charset=utf-8',
-            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
           });
         case 'txt':
           return c.body(renderizarTexto(doc, q.ancho ? { ancho: q.ancho } : {}), 200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -1445,7 +1642,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       exigirAdmin(c);
       const cuerpo = c.req.valid('json');
       const doc = await anular(c.req.valid('param').numero, {
-        almacen: almacenDe(c),
+        almacen: almacenDeEscritura(c),
         motivo: cuerpo.motivo,
         reloj,
         actor: actor(c),
@@ -1466,10 +1663,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     porTenant: cfg.reportesSimultaneos ?? REPORTES_SIMULTANEOS,
     proceso: reportesSimultaneosProceso(cfg.reportesSimultaneosProceso, cfg.pool.options?.max ?? 10),
   });
-  const limiteReportes = reportes.middleware(
-    (c) => (c.get('sesion') as Sesion).tenant,
-    (c) => (c.get('sesion') as Sesion).prefijo,
-  );
+  const limiteReportes = reportes.middleware(tenantDeSesion, prefijoDeSesion);
   /**
    * Responde un reporte transmitido desde una transacción de solo lectura del tenant: `preparar` cuenta y aplica
    * el tope antes de enviar nada (un 422 todavía es posible) y `producir` escribe en la misma instantánea.
@@ -1552,7 +1746,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     async (c) => {
       exigirAdmin(c);
       const cuerpo = c.req.valid('json');
-      const anulados = await corregirFechaAdelantada(almacenDe(c), {
+      const anulados = await corregirFechaAdelantada(almacenDeEscritura(c), {
         identificador: c.req.valid('param').identificador,
         motivo: cuerpo.motivo,
         reloj,
@@ -1636,14 +1830,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       // Una caja ve solo el libro de su punto de emisión, como en GET /v1/sesion. Los números llevan el punto al
       // inicio y las páginas van por número: recorrer las series del punto en orden da las mismas filas, en el mismo
       // orden, que el libro del tenant filtrado a ese punto.
-      const s = sesion(c);
-      let punto: string | null = null;
-      if (s.rol === 'caja') {
-        if (!s.establecimiento || !s.puntoEmision) {
-          throw new ErrorApi(403, 'CAJA_SIN_PUNTO', 'Esta llave de caja no está atada a un punto de emisión; crea otra con establecimiento y punto de emisión.');
-        }
-        punto = `${s.establecimiento}-${s.puntoEmision}`;
-      }
+      const punto = sesion(c).rol === 'caja' ? puntoDeCaja(c) : null;
       // Fila por fila, sin las líneas de cada documento (el libro solo usa encabezado y totales). Mismos bytes
       // que `libroVentasCSV(filas)` o que `JSON.stringify({ filas, resumen, excluidos })` con `libroVentas(docs)`,
       // sin tener todas las filas a la vez. Los documentos de prueba no entran: se cuentan en `excluidos`.
@@ -1727,7 +1914,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         async ({ reales, excluidos }, completo) => {
           await enTenant(c, (t) => bitacora(t, actor(c), 'exportacion', {
             desde: q.desde, hasta: q.hasta, formato, documentos: reales, ...(excluidos ? { pruebaExcluidos: excluidos } : {}), ...(completo ? {} : { completo: false }),
-          }));
+          }), true);
         },
       );
       return c.body(cuerpo, 200, {
@@ -1753,24 +1940,34 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     async (c) => {
       exigirAdmin(c);
       const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
-      const antesDe = q.cursor ? leerCursor(q.cursor, (v): v is string => typeof v === 'string' && /^\d{1,19}$/.test(v) && BigInt(v) <= BIGINT_MAXIMO) : null;
-      const sql = q.origen === 'api'
-        ? "SELECT id::text AS id, json_build_object('id', id, 'instante', instante, 'actor', actor, 'operador', operador, 'accion', accion, 'detalle', detalle) AS evento FROM api_bitacora"
-        : 'SELECT id::text AS id, datos AS evento FROM fhn_eventos';
-      const filas = await enTenant(c, async (tx) =>
-        (await tx.consulta<{ id: string; evento: unknown }>(
-          `${sql} WHERE tenant = $1 AND ($2::bigint IS NULL OR id < $2::bigint) ORDER BY id DESC LIMIT $3`, [tx.tenant, antesDe, limite + 1],
-        )).rows,
-      );
-      const { elementos, hayMas, siguiente } = paginar(filas, limite, (f) => f.id);
+      const { limite, despues: cursor } = leerPagina(q, (v): v is string => typeof v === 'string' && UUID_ESTRICTO.test(v));
+      const tabla = q.origen === 'api' ? 'api_bitacora' : 'fhn_eventos';
+      const evento = q.origen === 'api'
+        ? "json_build_object('id', id_publico, 'instante', instante, 'actor', actor, 'operador', operador, 'accion', accion, 'detalle', detalle)"
+        : 'datos';
+      const filas = await enTenant(c, async (tx) => {
+        let antesDe: string | null = null;
+        if (cursor) {
+          const { rows } = await tx.consulta<{ id: string }>(
+            `SELECT id::text FROM ${tabla} WHERE tenant = $1 AND id_publico = $2::uuid`, [tx.tenant, cursor],
+          );
+          if (!rows[0]) throw new ErrorApi(400, 'CURSOR_INVALIDO', 'El cursor no pertenece a esta bitácora. Vuelve a la primera página.');
+          antesDe = rows[0].id;
+        }
+        return (await tx.consulta<{ id_publico: string; evento: unknown }>(
+          `SELECT id_publico, ${evento} AS evento FROM ${tabla}
+            WHERE tenant = $1 AND ($2::bigint IS NULL OR id < $2::bigint) ORDER BY id DESC LIMIT $3`,
+          [tx.tenant, antesDe, limite + 1],
+        )).rows;
+      });
+      const { elementos, hayMas, siguiente } = paginar(filas, limite, (f) => f.id_publico);
       const eventos = elementos.map((f) => (typeof f.evento === 'string' ? JSON.parse(f.evento) : f.evento));
       return c.json({ eventos, hayMas, siguiente } as never, 200);
     },
   );
 
   // --- Llaves ----------------------------------------------------------------------------------------------
-  type FilaLlave = { id: string; prefijo: string; nombre: string; rol: RolLlave; establecimiento: string | null; punto_emision: string | null; creada: Date; revocada: Date | null; ultimo_uso: Date | null };
+  type FilaLlave = { id: string; prefijo: string; nombre: string; rol: RolLlave; establecimiento: string | null; punto_emision: string | null; creada: Date; revocada: Date | null; ultimo_uso: Date | null; micros: string };
   const aLlave = (f: FilaLlave) => ({
     id: f.id, prefijo: f.prefijo, nombre: f.nombre, rol: f.rol, establecimiento: f.establecimiento, puntoEmision: f.punto_emision,
     creada: f.creada.toISOString(), revocada: f.revocada?.toISOString() ?? null, ultimoUso: f.ultimo_uso?.toISOString() ?? null,
@@ -1780,7 +1977,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       method: 'post', path: '/v1/llaves', operationId: 'crearLlave', tags: ['Llaves'], security: seguridad,
       summary: 'Crea una llave (la llave completa se muestra solo esta vez)',
       request: { body: { content: { 'application/json': { schema: S.LlaveNueva } }, required: true } },
-      responses: { 201: json(S.RespuestaLlaveNueva, 'Creada'), ...respuestasDe(400, 401, 403, 413, 429, 500) },
+      responses: { 201: json(S.RespuestaLlaveNueva, 'Creada'), 409: json(S.ErrorRespuesta, 'Límite de llaves activas (LIMITE_LLAVES)'), ...respuestasDe(400, 401, 403, 413, 429, 500) },
     }),
     async (c) => {
       exigirAdmin(c);
@@ -1790,9 +1987,15 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       }
       const { llave, prefijo, hash } = generarLlave(sesion(c).modoTenant);
       const fila = await enTenant(c, async (tx) => {
+        // Candado por tenant: dos altas a la vez no pasan juntas del tope.
+        await tx.consulta("SELECT pg_advisory_xact_lock(4823191, hashtext('api_llaves:' || $1))", [tx.tenant]);
+        const activas = await tx.consulta<{ n: number }>('SELECT count(*)::int AS n FROM api_llaves WHERE tenant = $1 AND revocada IS NULL', [tx.tenant]);
+        if (activas.rows[0]!.n >= maxLlavesActivas) {
+          throw new ErrorApi(409, 'LIMITE_LLAVES', `Este tenant ya tiene ${maxLlavesActivas} llaves activas: revoca una (DELETE /v1/llaves/{prefijo}) antes de crear otra.`);
+        }
         const r = await tx.consulta<FilaLlave>(
           `INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, establecimiento, punto_emision) VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso`,
+           RETURNING id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso, (extract(epoch FROM creada) * 1000000)::bigint::text AS micros`,
           [prefijo, tx.tenant, hash, b.rol, b.nombre, b.establecimiento ?? null, b.puntoEmision ?? null],
         );
         await bitacora(tx, actor(c), 'llave.creada', { prefijo, rol: b.rol, nombre: b.nombre });
@@ -1804,15 +2007,22 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
 
   app.openapi(
     createRoute({
-      method: 'get', path: '/v1/llaves', operationId: 'listarLlaves', tags: ['Llaves'], security: seguridad, summary: 'Llaves del tenant (sin secretos)',
-      responses: { 200: json(S.pagina('llaves', S.Llave), 'Lista'), ...respuestasDe(401, 403, 429, 500) },
+      method: 'get', path: '/v1/llaves', operationId: 'listarLlaves', tags: ['Llaves'], security: seguridad, summary: 'Llaves del tenant (sin secretos, paginadas)',
+      request: { query: z.object(S.Paginacion) },
+      responses: { 200: json(S.pagina('llaves', S.Llave), 'Una página'), ...respuestasDe(400, 401, 403, 429, 500) },
     }),
     async (c) => {
       exigirAdmin(c);
-      const filas = await enTenant(c, async (tx) =>
-        (await tx.consulta<FilaLlave>('SELECT id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso FROM api_llaves WHERE tenant = $1 ORDER BY creada', [tx.tenant])).rows,
-      );
-      return c.json({ llaves: filas.map(aLlave), hayMas: false, siguiente: null }, 200);
+      const { limite, despues } = leerPagina(c.req.valid('query'), esMicrosEId(/^\d{1,19}$/, BIGINT_MAXIMO, /^[0-9a-f]{12}$/));
+      const filas = await enTenant(c, async (tx) => {
+        const params: unknown[] = [tx.tenant];
+        let sql = 'SELECT id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso, (extract(epoch FROM creada) * 1000000)::bigint::text AS micros FROM api_llaves WHERE tenant = $1';
+        if (despues) sql += ` AND ((extract(epoch FROM creada) * 1000000)::bigint, prefijo) > ($${params.push(despues[0])}::bigint, $${params.push(despues[1])})`;
+        sql += ` ORDER BY creada, prefijo LIMIT $${params.push(limite + 1)}`;
+        return (await tx.consulta<FilaLlave>(sql, params)).rows;
+      });
+      const { elementos, hayMas, siguiente } = paginar(filas, limite, (f) => [f.micros, f.prefijo]);
+      return c.json({ llaves: elementos.map(aLlave), hayMas, siguiente }, 200);
     },
   );
 
@@ -1826,14 +2036,17 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       exigirAdmin(c);
       const { prefijo } = c.req.valid('param');
       const fila = await enTenant(c, async (tx) => {
-        const objetivo = (await tx.consulta<{ rol: RolLlave }>('SELECT rol FROM api_llaves WHERE tenant = $1 AND prefijo = $2 AND revocada IS NULL FOR UPDATE', [tx.tenant, prefijo])).rows[0];
+        await tx.consulta("SELECT pg_advisory_xact_lock(4823191, hashtext('api_llaves:' || $1))", [tx.tenant]);
+        const objetivo = (await tx.consulta<{ rol: RolLlave; solo_mcp: boolean }>(
+          'SELECT rol, solo_mcp FROM api_llaves WHERE tenant = $1 AND prefijo = $2 AND revocada IS NULL FOR UPDATE', [tx.tenant, prefijo],
+        )).rows[0];
         if (!objetivo) throw new ErrorApi(404, 'NO_ENCONTRADO', 'Llave no encontrada o ya revocada.');
-        if (objetivo.rol === 'admin') {
-          const admins = await tx.consulta("SELECT 1 FROM api_llaves WHERE tenant = $1 AND rol = 'admin' AND revocada IS NULL FOR UPDATE", [tx.tenant]);
+        if (objetivo.rol === 'admin' && !objetivo.solo_mcp) {
+          const admins = await tx.consulta("SELECT 1 FROM api_llaves WHERE tenant = $1 AND rol = 'admin' AND NOT solo_mcp AND revocada IS NULL", [tx.tenant]);
           if ((admins.rowCount ?? 0) <= 1) throw new ErrorApi(409, 'ULTIMA_LLAVE_ADMIN', 'No se puede revocar la única llave admin activa.');
         }
         const r = await tx.consulta<FilaLlave>(
-          'UPDATE api_llaves SET revocada = now() WHERE tenant = $1 AND prefijo = $2 RETURNING id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso',
+          'UPDATE api_llaves SET revocada = now() WHERE tenant = $1 AND prefijo = $2 RETURNING id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso, (extract(epoch FROM creada) * 1000000)::bigint::text AS micros',
           [tx.tenant, prefijo],
         );
         await bitacora(tx, actor(c), 'llave.revocada', { prefijo });
@@ -1844,9 +2057,9 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
   );
 
   // --- Webhooks --------------------------------------------------------------------------------------------
-  type FilaWebhook = { id: string; url: string; eventos: string[]; activo: boolean; creado: Date; gracia_hasta: Date | null };
+  type FilaWebhook = { id: string; url: string; eventos: string[]; activo: boolean; creado: Date; gracia_hasta: Date | null; micros: string };
   /** Columnas de un webhook: el secreto nunca sale; `gracia_hasta`, solo si la gracia de una rotación sigue vigente. */
-  const COLUMNAS_WEBHOOK = 'id, url, eventos, activo, creado, CASE WHEN anterior_hasta > now() THEN anterior_hasta END AS gracia_hasta';
+  const COLUMNAS_WEBHOOK = 'id, url, eventos, activo, creado, (extract(epoch FROM creado) * 1000000)::bigint::text AS micros, CASE WHEN anterior_hasta > now() THEN anterior_hasta END AS gracia_hasta';
   const aWebhook = (f: FilaWebhook) => ({
     id: f.id, url: f.url, eventos: f.eventos, activo: f.activo, creado: f.creado.toISOString(), graciaHasta: f.gracia_hasta?.toISOString() ?? null,
   });
@@ -1871,6 +2084,10 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         if (activos.rows[0]!.n >= MAX_WEBHOOKS_ACTIVOS) {
           throw new ErrorApi(409, 'LIMITE_WEBHOOKS', `Este tenant ya tiene ${MAX_WEBHOOKS_ACTIVOS} webhooks activos: desactiva uno (DELETE /v1/webhooks/{id}) antes de crear otro.`);
         }
+        const totales = await tx.consulta<{ n: number }>('SELECT count(*)::int AS n FROM api_webhooks WHERE tenant = $1', [tx.tenant]);
+        if (totales.rows[0]!.n >= maxWebhooksTotales) {
+          throw new ErrorApi(409, 'LIMITE_WEBHOOKS', `Este tenant ya tiene ${maxWebhooksTotales} webhooks (activos e inactivos): desactiva uno y borra los que no uses antes de crear otro.`);
+        }
         const r = await tx.consulta<FilaWebhook>(
           `INSERT INTO api_webhooks (tenant, url, secreto, eventos) VALUES ($1, $2, $3, $4) RETURNING ${COLUMNAS_WEBHOOK}`,
           [tx.tenant, b.url, cofre.guardar(secreto), [...new Set(b.eventos)]],
@@ -1885,15 +2102,22 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
 
   app.openapi(
     createRoute({
-      method: 'get', path: '/v1/webhooks', operationId: 'listarWebhooks', tags: ['Webhooks'], security: seguridad, summary: 'Webhooks del tenant',
-      responses: { 200: json(S.pagina('webhooks', S.Webhook), 'Lista'), ...respuestasDe(401, 403, 429, 500) },
+      method: 'get', path: '/v1/webhooks', operationId: 'listarWebhooks', tags: ['Webhooks'], security: seguridad, summary: 'Webhooks del tenant (paginados)',
+      request: { query: z.object(S.Paginacion) },
+      responses: { 200: json(S.pagina('webhooks', S.Webhook), 'Una página'), ...respuestasDe(400, 401, 403, 429, 500) },
     }),
     async (c) => {
       exigirAdmin(c);
-      const filas = await enTenant(c, async (tx) =>
-        (await tx.consulta<FilaWebhook>(`SELECT ${COLUMNAS_WEBHOOK} FROM api_webhooks WHERE tenant = $1 ORDER BY creado`, [tx.tenant])).rows,
-      );
-      return c.json({ webhooks: filas.map(aWebhook), hayMas: false, siguiente: null }, 200);
+      const { limite, despues } = leerPagina(c.req.valid('query'), esMicrosEId(/^\d{1,19}$/, BIGINT_MAXIMO, UUID_ESTRICTO));
+      const filas = await enTenant(c, async (tx) => {
+        const params: unknown[] = [tx.tenant];
+        let sql = `SELECT ${COLUMNAS_WEBHOOK} FROM api_webhooks WHERE tenant = $1`;
+        if (despues) sql += ` AND ((extract(epoch FROM creado) * 1000000)::bigint, id) > ($${params.push(despues[0])}::bigint, $${params.push(despues[1])}::uuid)`;
+        sql += ` ORDER BY creado, id LIMIT $${params.push(limite + 1)}`;
+        return (await tx.consulta<FilaWebhook>(sql, params)).rows;
+      });
+      const { elementos, hayMas, siguiente } = paginar(filas, limite, (f) => [f.micros, f.id]);
+      return c.json({ webhooks: elementos.map(aWebhook), hayMas, siguiente }, 200);
     },
   );
 
@@ -1978,13 +2202,8 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       exigirAdmin(c);
       const { id } = c.req.valid('param');
       const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
       // Un cursor armado a mano no llega a la base: microsegundos dentro del rango de timestamptz y un UUID estricto.
-      const antesDe = q.cursor
-        ? leerCursor(q.cursor, (v): v is [string, string] =>
-            Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && /^\d{1,18}$/.test(v[0]) && BigInt(v[0]) <= MICROS_MAXIMOS &&
-            typeof v[1] === 'string' && UUID_ESTRICTO.test(v[1]))
-        : null;
+      const { limite, despues: antesDe } = leerPagina(q, esMicrosEId(/^\d{1,18}$/, MICROS_MAXIMOS, UUID_ESTRICTO));
       const filas = await enTenant(c, async (tx) => {
         await webhookDelTenant(tx, id, false);
         const params: unknown[] = [tx.tenant, id];
@@ -2007,7 +2226,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       summary: 'Vuelve a poner una entrega en la cola',
       description:
         'Una entrega `FALLIDA` o `ENTREGADA` vuelve a `PENDIENTE` con el calendario de reintentos completo (unos 3 días) y sale en ' +
-        'segundos, con el mismo `id`: el receptor la descarta si ya la procesó. Una `PENDIENTE` se adelanta a ahora y conserva sus intentos. ' +
+          'segundos, con el mismo `id`: el receptor la descarta si ya la procesó. Una `PENDIENTE` conserva sus intentos y se adelanta si el worker no la tiene arrendada. ' +
         '409 `WEBHOOK_INACTIVO` si el webhook está desactivado; 409 `ENTREGA_VENCIDA` si es una de `autorizacion.*` cuyo cuerpo ya se ' +
         'vació por retención (las de `documento.*` y `webhook.prueba` se borran: 404); 409 `LIMITE_PRUEBAS` si es una prueba y el ' +
         `webhook ya tiene ${MAX_PRUEBAS_PENDIENTES} pendientes.`,
@@ -2024,16 +2243,20 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       const { id, entrega } = c.req.valid('param');
       const fila = await enTenant(c, async (tx) => {
         exigirActivo(await webhookDelTenant(tx, id), 'reenviar una entrega');
-        const e = (await tx.consulta<{ vacia: boolean; evento: string; estado: string }>(
-          "SELECT cuerpo = '{}'::jsonb AS vacia, evento, estado FROM api_entregas WHERE tenant = $1 AND webhook_id = $2 AND entrega = $3 FOR NO KEY UPDATE",
+        const e = (await tx.consulta<FilaEntrega & { vacia: boolean; arrendada: boolean }>(
+          `SELECT ${COLUMNAS_ENTREGA}, cuerpo = '{}'::jsonb AS vacia,
+                  coalesce(arrendada_hasta > statement_timestamp(), false) AS arrendada
+             FROM api_entregas WHERE tenant = $1 AND webhook_id = $2 AND entrega = $3 FOR NO KEY UPDATE`,
           [tx.tenant, id, entrega],
         )).rows[0];
         if (!e) throw new ErrorApi(404, 'NO_ENCONTRADO', 'Entrega no encontrada.');
         if (e.vacia) throw new ErrorApi(409, 'ENTREGA_VENCIDA', 'El cuerpo de esta entrega ya se borró por retención (FHN_RETENCION_DIAS): no se puede reenviar.');
+        if (e.estado === 'PENDIENTE' && e.arrendada) return e;
         if (e.evento === 'webhook.prueba' && e.estado !== 'PENDIENTE') await exigirCupoPruebas(tx, id);
         // En el lado derecho de SET, `estado` es el valor anterior.
         const r = await tx.consulta<FilaEntrega>(
-          `UPDATE api_entregas SET estado = 'PENDIENTE', intentos = CASE WHEN estado = 'PENDIENTE' THEN intentos ELSE 0 END, proximo = now()
+          `UPDATE api_entregas SET estado = 'PENDIENTE', intentos = CASE WHEN estado = 'PENDIENTE' THEN intentos ELSE 0 END,
+                    proximo = now(), arrendada_hasta = NULL
             WHERE tenant = $1 AND webhook_id = $2 AND entrega = $3 RETURNING ${COLUMNAS_ENTREGA}`,
           [tx.tenant, id, entrega],
         );
@@ -2136,7 +2359,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       description: [
         'Facturación para Honduras según el Reglamento del Régimen de Facturación del SAR (Acuerdo 481-2017). Proyecto independiente, no afiliado al SAR. Fechas en America/Tegucigalpa.',
         '',
-        'Montos: en la entrada, texto decimal (`"57.50"`, recomendado) o número. En la salida, número en lempiras con a lo sumo 2 decimales, calculado en centavos enteros: `Math.round(monto * 100)` da los centavos exactos. Para sumar montos, pásalos antes a centavos.',
+        'Montos: en la entrada, texto decimal (`"57.50"`, recomendado) o número. Los totales de la factura están en la moneda del documento, con a lo sumo 2 decimales. En moneda extranjera, `equivalenteLempiras` expresa el ISV y el total en HNL. Las notas se emiten en HNL. Para sumar montos de una misma moneda, pásalos antes a centavos.',
         '',
         'Respuestas: cada recurso va envuelto con su nombre (`{ documento }`, `{ emisor }`, `{ llave, secreto }`…). Cada lista es `{ <plural>, hayMas, siguiente }`: si `hayMas`, pide la página siguiente con `?cursor=<siguiente>` (`limite` de 1 a 500, 100 por defecto).',
         '',

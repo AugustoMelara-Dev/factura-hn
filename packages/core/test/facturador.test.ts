@@ -4,6 +4,7 @@ import {
   crearFacturador,
   emitir,
   eventosAuditoria,
+  filaLibroVentas,
   registrarAutorizacion,
   type AlmacenFiscal,
   type AutorizacionCAI,
@@ -83,6 +84,26 @@ describe('crearFacturador', () => {
     expect(nd.numero).toBe('000-001-07-00000001');
   });
 
+  it('aplica la exoneración explícita en crédito y débito sin heredarla al omitirla', async () => {
+    const f = crearFacturador({ almacen: new AlmacenFiscalMemoria(), emisor: EMISOR });
+    for (const tipo of ['01', '06', '07'] as const) await f.registrarAutorizacion(aut(tipo));
+    const exoneracion = { registroSAG: 'SAG-0001' };
+    const gravadas = [{ descripcion: 'Arroz', cantidad: 1, precioUnitario: '100.00', isv: 'ISV15' as const }];
+    const factura = await f.emitir({ cliente: { nombre: 'Cliente', rtn: '99990000000002' }, exoneracion, lineas: gravadas });
+    const nota = { original: factura.numero, motivo: 'Ajuste', lineas: gravadas };
+    const credito = await f.notaCredito({ ...nota, exoneracion });
+    const debito = await f.notaDebito({ ...nota, exoneracion });
+    for (const doc of [credito, debito]) {
+      expect(doc.exoneracion).toEqual(exoneracion);
+      expect(doc.advertencias).toEqual([]);
+    }
+    expect([factura, credito, debito].map(d => filaLibroVentas(d).importeExonerado)).toEqual([100, -100, 100]);
+
+    const sinExonerar = await f.notaDebito(nota);
+    expect(sinExonerar.exoneracion).toBeUndefined();
+    expect(sinExonerar.totales.isv15).toBe(15);
+  });
+
   it('una nota sobre un original que no está en el almacén exige referencia y cliente', async () => {
     const almacen = new AlmacenFiscalMemoria();
     const f = crearFacturador({ almacen, emisor: EMISOR });
@@ -95,6 +116,19 @@ describe('crearFacturador', () => {
       referencia: { cai: 'A1B2C3-D4E5F6-A1B2C3-D4E5F6-A1B2C3-99', fecha: '2026-10-01' },
     });
     expect(externa.advertencias.map((a) => a.codigo)).toEqual(['AVISO_ORIGINAL_EXTERNO']);
+  });
+
+  it('una referencia reemplazada conserva el cliente y la política de precios del original indicado', async () => {
+    const f = crearFacturador({ almacen: new AlmacenFiscalMemoria(), emisor: EMISOR });
+    await f.registrarAutorizacion(aut());
+    await f.registrarAutorizacion(aut('06'));
+    const factura = await f.emitir({ cliente: { nombre: 'Ferretería Pérez', rtn: '9999-0000-000002' }, preciosIncluyenISV: true, lineas });
+    const referencia = { cai: 'CAI-TALONARIO', numero: '000-009-01-00000042', fecha: '2026-10-01' };
+    const nota = await f.notaCredito({ original: factura.numero, referencia, motivo: 'Devolución en el talonario', lineas: [lineas[1]!] });
+    expect(nota.referencia).toEqual(referencia);
+    expect(nota.cliente).toEqual(factura.cliente);
+    expect(nota.preciosIncluyenISV).toBe(true);
+    expect(nota.advertencias.map((p) => p.codigo)).toEqual(['AVISO_ORIGINAL_EXTERNO']);
   });
 
   it('anular, documento y documentos', async () => {

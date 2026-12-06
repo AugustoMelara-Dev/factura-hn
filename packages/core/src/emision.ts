@@ -8,18 +8,28 @@ import {
   identificadorDe,
   identificadorDeNumero,
   type AlmacenFiscal,
+  type EstadoSerie,
   type EventoAuditoria,
   type FiltroEventos,
   type TipoEventoAuditoria,
   type TransaccionFiscal,
 } from './almacen';
 import { deCentavos, formatearMonto, redondearDecimal } from './dinero';
-import { calcularCentavos, type TotalesCentavos } from './calculo';
-import { construirDocumento, ErrorValidacion, hoyHonduras, notaEnLempiras, problemaDeOperador, problemaDeTipo, problemasDeForma } from './documento';
-import { limpiarIdentificador, normalizarCAI } from './identificacion';
+import { calcularCentavos, ErrorCalculo, type TotalesCentavos } from './calculo';
+import {
+  construirDocumento,
+  ErrorValidacion,
+  hoyHonduras,
+  notaEnLempiras,
+  problemaDeOperador,
+  problemaDeTipo,
+  problemaDeTipoReferencia,
+  problemasDeForma,
+} from './documento';
+import { normalizarCAI, rtnDelCliente } from './identificacion';
 import { congelar } from './inmutable';
-import { esAutorizacionDePrueba, esDocumentoDePrueba } from './modo';
-import { esNumeroValido, formatearNumero, parsearNumero, TIPOS_DOCUMENTO } from './numeracion';
+import { esAutorizacionDePrueba, esCAIDemo, esDocumentoDePrueba } from './modo';
+import { esNumeroValido, formatearNumero, numeroDesdeAutorizacion, parsearNumero, TIPOS_DOCUMENTO, type PartesNumero } from './numeracion';
 import type { AutorizacionCAI, DocumentoEntrada, DocumentoFiscal, OpcionesDocumento, Problema } from './tipos';
 
 function error(codigo: string, mensaje: string, campo?: string): ErrorValidacion {
@@ -217,25 +227,28 @@ export async function registrarAutorizacionConAvisos(
   const ahora = relojDe(opciones.reloj)();
   return almacen.transaccion(async (tx) => {
     const id = identificadorDe(autorizacion);
-    // Todas las series del punto de emisión, en orden fijo: el modo de prueba se decide por punto, no por tipo,
-    // y dos registros simultáneos de tipos distintos en el mismo punto no deben validarse a la vez.
-    // Orden: primero las notas (06, 07) y después los demás tipos. Una nota de crédito bloquea su serie 06 y
-    // luego la del original (problemasDeNotaCredito); si aquí la 01 fuera antes que la 06, una nota y un
-    // registro simultáneos se esperarían el uno al otro (deadlock en Postgres).
+    // El modo de prueba se decide por punto. Usamos el mismo orden de bloqueo que la emisión de notas.
     const delPunto: AutorizacionCAI[] = [];
-    const ultimos = new Map<string, number | null>();
-    for (const tipo of ORDEN_DE_BLOQUEO) {
-      const serie = identificadorDe({ ...autorizacion, tipoDocumento: tipo });
-      ultimos.set(serie, (await tx.bloquearSerie(serie)).ultimo);
+    const ids = Object.keys(TIPOS_DOCUMENTO).map((tipo) =>
+      identificadorDe({ ...autorizacion, tipoDocumento: tipo as AutorizacionCAI['tipoDocumento'] }),
+    );
+    const series = await bloquearSeries(tx, ids);
+    for (const serie of series.keys()) {
       delPunto.push(...(await tx.autorizaciones(serie)));
     }
-    const problemas = validarNuevaAutorizacion(delPunto, autorizacion, { ultimo: (serie) => ultimos.get(serie) ?? null });
+    const problemas = validarNuevaAutorizacion(delPunto, autorizacion, { ultimo: (serie) => series.get(serie)?.ultimo ?? null });
     if (problemas.length) throw new ErrorValidacion(problemas);
     const normalizada: AutorizacionCAI = {
-      ...autorizacion,
       cai: autorizacion.cai.trim().toUpperCase(),
+      tipoDocumento: autorizacion.tipoDocumento,
       establecimiento: String(autorizacion.establecimiento).padStart(3, '0'),
       puntoEmision: String(autorizacion.puntoEmision).padStart(3, '0'),
+      rangoInicial: autorizacion.rangoInicial,
+      rangoFinal: autorizacion.rangoFinal,
+      fechaLimiteEmision: autorizacion.fechaLimiteEmision,
+      ...(autorizacion.ultimoEmitidoAntes !== undefined ? { ultimoEmitidoAntes: autorizacion.ultimoEmitidoAntes } : {}),
+      ...(autorizacion.fechaAutorizacion !== undefined ? { fechaAutorizacion: autorizacion.fechaAutorizacion } : {}),
+      ...(autorizacion.prueba !== undefined ? { prueba: autorizacion.prueba } : {}),
     };
     await tx.guardarAutorizacion(normalizada);
     const advertencias = validarAutorizacion(normalizada).filter(esAdvertencia);
@@ -360,12 +373,23 @@ export interface OpcionesEmision {
   libroContable?: LibroContable;
 }
 
-/** Orden en que `registrarAutorizacion` bloquea las series de un punto: notas primero (ver allí). */
-const ORDEN_DE_BLOQUEO = (Object.keys(TIPOS_DOCUMENTO) as Array<AutorizacionCAI['tipoDocumento']>).sort(
-  (x, y) => Number(!esNota(x)) - Number(!esNota(y)) || x.localeCompare(y),
-);
 function esNota(tipo: string): boolean {
   return tipo === '06' || tipo === '07';
+}
+
+/** Orden total compartido: notas primero, luego tipo y serie; una nota puede referenciar otra serie de notas. */
+async function bloquearSeries(tx: TransaccionFiscal, ids: string[]): Promise<Map<string, EstadoSerie>> {
+  const orden = [...new Set(ids)].sort((a, b) => {
+    const tipoA = a.slice(8);
+    const tipoB = b.slice(8);
+    const porGrupo = Number(!esNota(tipoA)) - Number(!esNota(tipoB));
+    if (porGrupo) return porGrupo;
+    if (tipoA !== tipoB) return tipoA < tipoB ? -1 : 1;
+    return a < b ? -1 : Number(a !== b);
+  });
+  const estados = new Map<string, EstadoSerie>();
+  for (const id of orden) estados.set(id, await tx.bloquearSerie(id));
+  return estados;
 }
 
 /**
@@ -376,23 +400,54 @@ function esNota(tipo: string): boolean {
  *   FECHA_ANTERIOR_AL_ULTIMO o los de `validarEntrada`.
  */
 export async function emitir(entrada: DocumentoEntrada, config: OpcionesEmision): Promise<DocumentoFiscal> {
+  return emitirConOriginal(entrada, config);
+}
+
+/** La fachada completa sus datos dentro de la transacción, bajo los mismos bloqueos que validan la referencia. */
+export async function emitirConOriginal(
+  entrada: DocumentoEntrada,
+  config: OpcionesEmision,
+  completar?: {
+    numero: string;
+    entrada: (entrada: DocumentoEntrada, original: DocumentoFiscal | null) => DocumentoEntrada;
+  },
+): Promise<DocumentoFiscal> {
   exigirAlmacen(config?.almacen, 'emitir');
   // Antes de abrir la transacción: con un tipo equivocado (un texto por cliente, una línea null) no hay qué validar.
   const forma = problemasDeForma(entrada);
   if (forma.length) throw new ErrorValidacion(forma);
   const caja = problemasDeCaja(config.establecimiento, config.puntoEmision);
   if (caja.length) throw new ErrorValidacion(caja);
+  // La referencia que se valida y guarda debe ser la misma que determinó los bloqueos.
+  entrada = { ...entrada, ...(entrada.referencia ? { referencia: { ...entrada.referencia } } : {}) };
   const tipo = entrada.tipoDocumento ?? '01';
   const problemaTipo = problemaDeTipo(tipo);
   if (problemaTipo) throw new ErrorValidacion([problemaTipo]);
   exigirOperador(config.operador);
   const id = identificadorDe({ establecimiento: config.establecimiento, puntoEmision: config.puntoEmision, tipoDocumento: tipo });
-  // Un solo instante para toda la emisión: validación, elección de autorización y documento usan la misma fecha.
-  const ahora = (config.opciones?.reloj ?? (() => new Date()))();
-  const opciones: OpcionesDocumento = { ...config.opciones, reloj: () => ahora };
-  const hoy = hoyHonduras(opciones);
+  const numeroRef = entrada.referencia?.numero;
+  const partesRef = esNota(tipo) && numeroRef && esNumeroValido(numeroRef) ? parsearNumero(numeroRef) : null;
+  if (partesRef && numeroRef) {
+    const problema = problemaDeTipoReferencia(tipo, numeroRef, partesRef);
+    if (problema) throw new ErrorValidacion([problema]);
+  }
+  const numeroOriginal = partesRef ? formatearNumero(partesRef) : null;
+  const idOriginal = partesRef ? identificadorDe(partesRef) : null;
+  // La fachada permite reemplazar la referencia explícitamente y conservar los demás datos del documento original.
+  const numeroParaCompletar = completar && esNumeroValido(completar.numero) ? formatearNumero(parsearNumero(completar.numero)) : null;
+  const ids = [id];
+  if (idOriginal) ids.push(idOriginal);
+  if (numeroParaCompletar) ids.push(identificadorDeNumero(numeroParaCompletar));
+  const reloj = config.opciones?.reloj ?? (() => new Date());
   return config.almacen.transaccion(async (tx) => {
-    const serie = await tx.bloquearSerie(id);
+    const series = await bloquearSeries(tx, ids);
+    // Un solo instante para toda la emisión: validación, elección de autorización y documento usan la misma fecha.
+    // Se lee con la serie ya bloqueada: la espera por otra caja puede cruzar la medianoche del último día de la
+    // autorización (Art. 62), y con la hora de antes de esperar se confirmaría un documento ya vencida.
+    const ahora = reloj();
+    const opciones: OpcionesDocumento = { ...config.opciones, reloj: () => ahora };
+    const hoy = hoyHonduras(opciones);
+    const serie = series.get(id)!;
     // Art. 43 (C L.1992-1996): los documentos se archivan «de forma ordenada, cronológica». Como el
     // correlativo ordena el archivo, la fecha de un documento válido no puede ser anterior a la del último
     // documento válido de la serie.
@@ -441,21 +496,29 @@ export async function emitir(entrada: DocumentoEntrada, config: OpcionesEmision)
     }
     const eleccion = elegirAutorizacion(deSerie, serie.ultimo, hoy, id);
     if ('error' in eleccion) throw new ErrorValidacion([eleccion.error]);
-    if (tipo === '06' || tipo === '07') {
-      // La serie del original se bloquea antes de leerlo: una anulación concurrente no lo deja ANULADO con una nota viva
-      // (REFERENCIA_ANULADA y DOCUMENTO_CON_NOTAS se deciden bajo el mismo bloqueo). Orden de bloqueo global: la serie de
-      // la nota antes que la del original, que nunca es una nota (REFERENCIA_TIPO), así que no hay ciclos.
-      await bloquearSerieDelOriginal(tx, entrada);
-      entrada = await monedaDelOriginal(tx, entrada);
+    if (numeroOriginal && numeroOriginal === numeroDesdeAutorizacion(eleccion.autorizacion, eleccion.correlativo)) {
+      throw error('REFERENCIA_NO_EXISTE', `El número ${numeroOriginal} corresponde a la nota que se está emitiendo, no a un documento anterior.`, 'referencia.numero');
     }
-    const adicionales =
-      tipo === '06' || tipo === '07' ? await problemasDeReferencia(tx, entrada, esAutorizacionDePrueba(eleccion.autorizacion)) : [];
-    let doc = construirDocumento(entrada, eleccion.autorizacion, eleccion.correlativo, opciones, adicionales);
-    if (tipo === '06') {
-      // Art. 4 num. 32: el importe y la tasa se comparan con los totales ya calculados de la nota. Con errores,
-      // construirDocumento lanza ErrorValidacion y la transacción se revierte sin consumir número.
-      const errores = await problemasDeNotaCredito(tx, entrada, doc);
-      if (errores.length) doc = construirDocumento(entrada, eleccion.autorizacion, eleccion.correlativo, opciones, [...adicionales, ...errores]);
+    // El bloqueo también protege una referencia ausente frente a una emisión o registro concurrente.
+    const original = numeroOriginal ? await tx.buscarDocumento(numeroOriginal) : null;
+    if (completar) {
+      let fuente = original;
+      if (numeroParaCompletar !== numeroOriginal) {
+        fuente = numeroParaCompletar ? await tx.buscarDocumento(numeroParaCompletar) : null;
+      }
+      entrada = completar.entrada(entrada, fuente);
+    }
+    const fiscal = monedaDelOriginal(entrada, original);
+    const adicionales = partesRef && numeroOriginal
+      ? await problemasDeReferencia(tx, fiscal, partesRef, numeroOriginal, original, esAutorizacionDePrueba(eleccion.autorizacion))
+      : [];
+    let doc = construirDocumento(fiscal, eleccion.autorizacion, eleccion.correlativo, opciones, adicionales);
+    if (tipo === '06' && original) {
+      const problemas = await problemasDeNotaCredito(tx, original, doc);
+      const errores = problemas.filter((p) => !esAdvertencia(p));
+      const advertencias = [...doc.advertencias, ...problemas.filter(esAdvertencia)];
+      if (errores.length) throw new ErrorValidacion(errores, advertencias);
+      if (problemas.length) doc = congelar({ ...doc, advertencias });
     }
     await tx.guardarDocumento(doc);
     await tx.registrarEvento(
@@ -469,6 +532,16 @@ export async function emitir(entrada: DocumentoEntrada, config: OpcionesEmision)
     );
     if (config.libroContable) await config.libroContable.registrarEmision(doc, tx);
     if (config.alEmitir) await config.alEmitir(doc, tx);
+    // Lo que va después del bloqueo de la serie (libro contable, alEmitir) también puede esperar a otra transacción.
+    // Si en esa espera venció la autorización, se revierte: nada se confirma después de su fecha límite (Art. 62).
+    const alConfirmar = hoyHonduras({ reloj });
+    if (alConfirmar > eleccion.autorizacion.fechaLimiteEmision) {
+      throw error(
+        'AUTORIZACION_VENCIDA',
+        `La autorización ${eleccion.autorizacion.cai} venció (fecha límite ${eleccion.autorizacion.fechaLimiteEmision}) ` +
+          'mientras se emitía el documento (Art. 62). El número no se consumió: vuelve a emitir con una autorización vigente.',
+      );
+    }
     return doc;
   });
 }
@@ -514,19 +587,16 @@ async function anularEnTransaccion(
   const doc = await tx.buscarDocumento(numero);
   if (!doc) throw error('DOCUMENTO_NO_ENCONTRADO', `No existe el documento ${numero}.`, 'numero');
   const anulado = anularDocumento(doc, { motivo, reloj: () => ahora });
-  if (doc.tipoDocumento !== '06' && doc.tipoDocumento !== '07') {
-    // factura-hn no anula un documento con notas vigentes: primero se anulan las notas (la regla inversa de
-    // REFERENCIA_ANULADA). La serie del documento ya está bloqueada, y una nota la bloquea antes de
-    // leer el original (`bloquearSerieDelOriginal`): las dos no se cruzan.
-    const notas = await notasVigentes(tx, doc);
-    if (notas.length) {
-      throw error(
-        'DOCUMENTO_CON_NOTAS',
-        `El documento ${numero} tiene ${notas.length} nota(s) de crédito o débito vigente(s) (${notas.join(', ')}): ` +
-          'anula primero las notas (Arts. 41 y 4 num. 32).',
-        'numero',
-      );
-    }
+  // Regla inversa de REFERENCIA_ANULADA: incluso una nota puede ser el original de otra nota.
+  // Ambas operaciones bloquean la serie del original antes de leerlo.
+  const notas = await notasVigentes(tx, doc);
+  if (notas.length) {
+    throw error(
+      'DOCUMENTO_CON_NOTAS',
+      `El documento ${numero} tiene ${notas.length} nota(s) de crédito o débito vigente(s) (${notas.join(', ')}): ` +
+        'anula primero las notas (Arts. 41 y 4 num. 32).',
+      'numero',
+    );
   }
   await tx.guardarAnulacion(anulado);
   await tx.registrarEvento(
@@ -584,7 +654,9 @@ export async function corregirFechaAdelantada(
       );
     }
     const anulados: DocumentoFiscal[] = [];
-    for (const d of adelantados) {
+    // Un débito del mismo lote se emitió después del documento al que refiere en esa serie.
+    const ordenAnulacion = id.endsWith('-07') ? [...adelantados].reverse() : adelantados;
+    for (const d of ordenAnulacion) {
       const anulado = await anularEnTransaccion(
         tx,
         d.numero,
@@ -625,16 +697,15 @@ async function notasVigentes(tx: TransaccionFiscal, doc: DocumentoFiscal): Promi
   // El filtro `referencia` es opcional para el adaptador: se vuelve a filtrar aquí.
   const notas = await tx.documentos({ desde: doc.fechaEmision, referencia: doc.numero });
   return notas
-    .filter((d) => (d.tipoDocumento === '06' || d.tipoDocumento === '07') && d.estado !== 'ANULADO' && d.referencia?.numero === doc.numero)
+    .filter((d) => esNota(d.tipoDocumento) && d.estado !== 'ANULADO' && d.numero !== doc.numero && modificaDocumento(d, doc))
     .map((d) => d.numero);
 }
 
-/** Bloquea la serie del documento que modifica una nota, si está en el almacén. */
-async function bloquearSerieDelOriginal(tx: TransaccionFiscal, entrada: DocumentoEntrada): Promise<void> {
-  const r = entrada.referencia;
-  if (!r?.numero || !esNumeroValido(r.numero)) return;
-  const numero = formatearNumero(parsearNumero(r.numero));
-  if (await tx.buscarDocumento(numero)) await tx.bloquearSerie(identificadorDeNumero(numero));
+/** Un número externo puede coincidir después con una serie local; verifica también su CAI, fecha y modo. */
+function modificaDocumento(nota: DocumentoFiscal, original: DocumentoFiscal): boolean {
+  const r = nota.referencia;
+  return r?.numero === original.numero && r.fecha === original.fechaEmision && typeof r.cai === 'string' &&
+    normalizarCAI(r.cai) === normalizarCAI(original.cai) && esDocumentoDePrueba(nota) === esDocumentoDePrueba(original);
 }
 
 /**
@@ -643,28 +714,40 @@ async function bloquearSerieDelOriginal(tx: TransaccionFiscal, entrada: Document
  * - Si el original está en el almacén: no puede estar ANULADO (Art. 41: un anulado no respalda operación
  *   que ajustar) y su CAI, fecha y RTN del adquirente deben coincidir con los de la nota (Arts. 26 y 28
  *   num. 1-3: la nota identifica al adquirente y los datos del comprobante al que se aplica).
- * - Si no está: `AVISO_ORIGINAL_EXTERNO` (decisión de diseño: no hay con qué comparar), salvo que el número pertenezca a una autorización que
- *   este sistema administra y no se haya consumido (`REFERENCIA_NO_EXISTE`).
+ * - Si no está: `AVISO_ORIGINAL_EXTERNO` (no hay con qué comparar), salvo referencias contradichas por el
+ *   modo de prueba o por un rango administrado en este almacén.
  */
-async function problemasDeReferencia(tx: TransaccionFiscal, entrada: DocumentoEntrada, notaDePrueba: boolean): Promise<Problema[]> {
-  const r = entrada.referencia;
-  if (!r?.numero || !esNumeroValido(r.numero)) return []; // validarEntrada ya lo reporta
-  const partes = parsearNumero(r.numero);
-  const numero = formatearNumero(partes);
-  const original = await tx.buscarDocumento(numero);
+async function problemasDeReferencia(
+  tx: TransaccionFiscal,
+  entrada: DocumentoEntrada,
+  partes: PartesNumero,
+  numero: string,
+  original: DocumentoFiscal | null,
+  notaDePrueba: boolean,
+): Promise<Problema[]> {
+  const r = entrada.referencia!;
+  const caiDePruebaEnNotaReal = !notaDePrueba && esCAIDemo(r.cai); // validarEntrada ya lo reporta
   const problemas: Problema[] = [];
   if (!original) {
+    if (caiDePruebaEnNotaReal) return [];
     // Un original que no está en el almacén (talonario de imprenta, otro sistema, emisiones
-    // anteriores a la migración) se acepta con la referencia completa y un aviso. La única excepción es un
-    // número que este sistema administra y todavía no ha consumido: ese documento no puede existir.
+    // anteriores a la migración) se acepta con la referencia completa y un aviso si es compatible con los
+    // datos conocidos. De un rango local, solo los números migrados se pueden aceptar como externos.
     const auts = await tx.autorizaciones(identificadorDeNumero(numero));
-    const propia = auts.find((a) => partes.correlativo >= a.rangoInicial && partes.correlativo <= a.rangoFinal);
+    const delRango = auts.filter((a) => partes.correlativo >= a.rangoInicial && partes.correlativo <= a.rangoFinal);
+    const propia = delRango.find((a) => esAutorizacionDePrueba(a) === notaDePrueba);
+    const caiRef = r.cai && normalizarCAI(r.cai);
+    if (!notaDePrueba && caiRef && delRango.some((a) => esAutorizacionDePrueba(a) && normalizarCAI(a.cai) === caiRef)) {
+      return [{ codigo: 'REFERENCIA_MODO_MEZCLADO', mensaje: `El CAI de la referencia ${numero} corresponde a una autorización de prueba (sin valor fiscal).`, campo: 'referencia.cai' }];
+    }
     if (propia && partes.correlativo > (propia.ultimoEmitidoAntes ?? propia.rangoInicial - 1)) {
       problemas.push({
         codigo: 'REFERENCIA_NO_EXISTE',
         mensaje: `El documento ${numero} no existe: su número pertenece a una autorización que administra este sistema y no se ha emitido.`,
         campo: 'referencia.numero',
       });
+    } else if (propia && caiRef && caiRef !== normalizarCAI(propia.cai)) {
+      problemas.push({ codigo: 'REFERENCIA_CAI_NO_COINCIDE', mensaje: `El CAI de la referencia no es el del rango migrado que contiene ${numero} (${propia.cai}).`, campo: 'referencia.cai' });
     } else {
       problemas.push({
         codigo: 'AVISO_ORIGINAL_EXTERNO',
@@ -675,7 +758,7 @@ async function problemasDeReferencia(tx: TransaccionFiscal, entrada: DocumentoEn
     return problemas;
   }
   // Producto, no regla fiscal: una nota de prueba no modifica un documento real, ni al revés.
-  if (esDocumentoDePrueba(original) !== notaDePrueba) {
+  if (!caiDePruebaEnNotaReal && esDocumentoDePrueba(original) !== notaDePrueba) {
     problemas.push({
       codigo: 'REFERENCIA_MODO_MEZCLADO',
       mensaje: notaDePrueba
@@ -687,15 +770,16 @@ async function problemasDeReferencia(tx: TransaccionFiscal, entrada: DocumentoEn
   if (original.estado === 'ANULADO') {
     problemas.push({ codigo: 'REFERENCIA_ANULADA', mensaje: `El documento ${numero} está ANULADO (Art. 41); no se le puede aplicar una nota.`, campo: 'referencia.numero' });
   }
-  if (r.cai && normalizarCAI(r.cai) !== original.cai) {
+  if (r.cai && normalizarCAI(r.cai) !== normalizarCAI(original.cai)) {
     problemas.push({ codigo: 'REFERENCIA_CAI_NO_COINCIDE', mensaje: `El CAI de la referencia no es el del documento ${numero} (${original.cai}).`, campo: 'referencia.cai' });
   }
   if (r.fecha && r.fecha !== original.fechaEmision) {
     problemas.push({ codigo: 'REFERENCIA_FECHA_NO_COINCIDE', mensaje: `La fecha de la referencia (${r.fecha}) no es la del documento ${numero} (${original.fechaEmision}).`, campo: 'referencia.fecha' });
   }
-  const rtnNota = entrada.cliente?.rtn ? limpiarIdentificador(entrada.cliente.rtn) : '';
-  if (original.cliente.rtn && rtnNota && rtnNota !== original.cliente.rtn) {
-    problemas.push({ codigo: 'REFERENCIA_RTN_NO_COINCIDE', mensaje: `El RTN del adquirente no es el del documento ${numero} (${original.cliente.rtn}).`, campo: 'cliente.rtn' });
+  const rtnNota = rtnDelCliente(entrada.cliente);
+  const rtnOriginal = rtnDelCliente(original.cliente);
+  if (rtnOriginal && rtnNota && rtnNota !== rtnOriginal) {
+    problemas.push({ codigo: 'REFERENCIA_RTN_NO_COINCIDE', mensaje: `El RTN del adquirente no es el del documento ${numero} (${rtnOriginal}).`, campo: 'cliente.rtn' });
   }
   // Arts. 26 num. 9 y 28 num. 8: la nota va en moneda nacional. factura-hn usa la moneda y el tipo de cambio del original.
   const monedaRef = r.moneda ?? 'HNL';
@@ -704,7 +788,7 @@ async function problemasDeReferencia(tx: TransaccionFiscal, entrada: DocumentoEn
   } else if (original.moneda !== 'HNL' && original.tipoCambio !== undefined && Number(r.tipoCambio) !== original.tipoCambio) {
     problemas.push({ codigo: 'REFERENCIA_TIPO_CAMBIO_NO_COINCIDE', mensaje: `El tipo de cambio de la referencia no es el del documento ${numero} (L ${original.tipoCambio}).`, campo: 'referencia.tipoCambio' });
   }
-  if (!original.cliente.rtn) {
+  if (!rtnOriginal) {
     problemas.push({ codigo: 'AVISO_ORIGINAL_SIN_RTN', mensaje: `El documento ${numero} se emitió sin RTN del adquirente; verifica que la nota corresponde al mismo cliente.`, campo: 'cliente.rtn' });
   }
   return problemas;
@@ -738,7 +822,16 @@ function totalesEnLempiras(original: DocumentoFiscal): TotalesCentavos {
       ...(l.descuento ? { descuento: String(l.descuento) } : {}),
     })),
   });
-  return calcularCentavos(entrada.lineas, { preciosIncluyenISV: original.preciosIncluyenISV, exonerado: Boolean(original.exoneracion) }).totales;
+  try {
+    return calcularCentavos(entrada.lineas, { preciosIncluyenISV: original.preciosIncluyenISV, exonerado: Boolean(original.exoneracion) }).totales;
+  } catch (e) {
+    if (!(e instanceof ErrorCalculo)) throw e;
+    // Un original antiguo puede tener valores que hoy no pasan la validación al convertirlo.
+    throw new ErrorValidacion(e.problemas.map((p) => ({
+      ...p,
+      mensaje: `Documento original ${original.numero} al convertirlo a lempiras: ${p.mensaje}`,
+    })));
+  }
 }
 
 /**
@@ -754,15 +847,11 @@ function totalesEnLempiras(original: DocumentoFiscal): TotalesCentavos {
  * - `NOTA_SUPERA_ORIGINAL` también si lo exento o lo gravado al 0 % de las notas pasa de lo que tuvo el original.
  * Y un aviso, `AVISO_NOTA_EXONERACION_DISTINTA`, si el original es exonerado y la nota no, o al revés.
  * Con un original externo no hay con qué comparar: queda `AVISO_ORIGINAL_EXTERNO`.
- * La serie del original ya está bloqueada (`bloquearSerieDelOriginal`): dos cajas no emiten a la vez notas que
+ * La serie del original ya está bloqueada: dos cajas no emiten a la vez notas que
  * juntas lo superen.
  */
-async function problemasDeNotaCredito(tx: TransaccionFiscal, entrada: DocumentoEntrada, nota: DocumentoFiscal): Promise<Problema[]> {
-  const r = entrada.referencia;
-  if (!r?.numero || !esNumeroValido(r.numero)) return [];
-  const numero = formatearNumero(parsearNumero(r.numero));
-  const original = await tx.buscarDocumento(numero);
-  if (!original || original.estado === 'ANULADO') return []; // externo: aviso; anulado: REFERENCIA_ANULADA
+async function problemasDeNotaCredito(tx: TransaccionFiscal, original: DocumentoFiscal, nota: DocumentoFiscal): Promise<Problema[]> {
+  const numero = original.numero;
   const problemas: Problema[] = [];
   const o = totalesEnLempiras(original);
   const previas = (await tx.documentos({ desde: original.fechaEmision, tipoDocumento: '06', referencia: numero })).filter(
@@ -770,9 +859,7 @@ async function problemasDeNotaCredito(tx: TransaccionFiscal, entrada: DocumentoE
       d.tipoDocumento === '06' &&
       d.estado !== 'ANULADO' &&
       d.numero !== nota.numero &&
-      d.referencia?.numero === numero &&
-      // Las notas del otro modo (prueba o real) no cuentan para el saldo.
-      esDocumentoDePrueba(d) === esDocumentoDePrueba(nota),
+      modificaDocumento(d, original),
   );
   const suma = (campo: 'total' | 'importeGravado15' | 'importeGravado18' | 'isv15' | 'isv18' | 'importeExento' | 'importeGravado0') =>
     previas.reduce((s, d) => s + redondearDecimal(d.totales[campo], 2), 0n);
@@ -783,7 +870,7 @@ async function problemasDeNotaCredito(tx: TransaccionFiscal, entrada: DocumentoE
   const n = nota.totales;
   // Exento y gravado 0 % se comparan cuando nota y original tienen la misma exoneración; si no, ya hay un aviso
   // (AVISO_NOTA_EXONERACION_DISTINTA): una nota sin exoneración sobre un original exonerado acredita en exento.
-  const mismaExoneracion = Boolean(original.exoneracion) === Boolean(entrada.exoneracion);
+  const mismaExoneracion = Boolean(original.exoneracion) === Boolean(nota.exoneracion);
   const tasaNueva =
     (n.isv15 > 0 && o.importeGravado15 === 0n) ||
     (n.isv18 > 0 && o.importeGravado18 === 0n) ||
@@ -845,7 +932,7 @@ async function problemasDeNotaCredito(tx: TransaccionFiscal, entrada: DocumentoE
   // Aviso, no error. Una nota sin exoneración sobre un original exonerado (o al revés) pone el crédito en otra
   // columna del libro de ventas que la venta (exento contra exonerado).
   const originalExonerado = Boolean(original.exoneracion);
-  if (originalExonerado !== Boolean(entrada.exoneracion)) {
+  if (originalExonerado !== Boolean(nota.exoneracion)) {
     problemas.push({
       codigo: 'AVISO_NOTA_EXONERACION_DISTINTA',
       mensaje: originalExonerado
@@ -861,11 +948,9 @@ async function problemasDeNotaCredito(tx: TransaccionFiscal, entrada: DocumentoE
 }
 
 /** Nota en moneda nacional (Arts. 26 num. 9 y 28 num. 8); factura-hn usa el tipo de cambio del original: si el original está en el almacén y en moneda extranjera, completa su moneda y tipo de cambio. */
-async function monedaDelOriginal(tx: TransaccionFiscal, entrada: DocumentoEntrada): Promise<DocumentoEntrada> {
+function monedaDelOriginal(entrada: DocumentoEntrada, original: DocumentoFiscal | null): DocumentoEntrada {
   const r = entrada.referencia;
-  if (!r?.numero || !esNumeroValido(r.numero) || r.moneda !== undefined) return entrada;
-  const original = await tx.buscarDocumento(formatearNumero(parsearNumero(r.numero)));
-  if (!original || original.moneda === 'HNL') return entrada;
+  if (!r || r.moneda !== undefined || !original || original.moneda === 'HNL') return entrada;
   return { ...entrada, referencia: { ...r, moneda: original.moneda, tipoCambio: original.tipoCambio } };
 }
 

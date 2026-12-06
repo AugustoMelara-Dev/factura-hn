@@ -34,9 +34,14 @@ curl -o factura.pdf http://127.0.0.1:3001/pedidos/1001/factura.pdf
 El número lo asigna la API y la tienda lo guarda con el pedido: el PDF se pide por pedido, no por número.
 Puedes reiniciar la tienda y repetir todo: el pedido 1001 vuelve a dar su misma factura.
 
-**Las rutas `/pedidos` no tienen autenticación propia.** El ejemplo no tiene sesión de usuario: en tu tienda,
-móntalas detrás del middleware de sesión, con la cookie de sesión en `SameSite=Lax` o `Strict` o con un token
-CSRF, y haz que `buscarPedido` compruebe que el pedido es del usuario de la sesión (si no, que devuelva null).
+El servidor de ejemplo (`src/servidor.ts`) no tiene sesión de usuario. Requiere una llave `fhn_test_` y no
+arranca si `GET /v1/sesion` no confirma `modoTenant: prueba`. También verifica el modo antes de emitir o
+descargar, con el mismo cliente y sin seguir redirecciones.
+
+Para una tienda real, integra el middleware de sesión y la protección CSRF de tu aplicación. Configura
+`crearTienda` con `modo: 'autorizado'` y `autorizarPedido(req, pedido, operacion)`: el callback debe devolver
+`true` solo cuando esa sesión puede efectuar la operación (`emitir` o `descargar`) sobre ese pedido. Si la
+sesión no puede operar sobre el pedido, la ruta devuelve 404.
 
 - `POST /pedidos/:id/factura` exige `content-type: application/json` y responde 415 a cualquier otro tipo. Un
   formulario de otro sitio solo puede enviar `text/plain`, `application/x-www-form-urlencoded` o
@@ -47,7 +52,12 @@ CSRF, y haz que `buscarPedido` compruebe que el pedido es del usuario de la sesi
   consecutivos y cualquiera podría recorrerlos.
 - Los 422 de la API traen la lista de errores fiscales: muéstralos tal cual.
 - El receptor de webhooks verifica la firma sobre el cuerpo **crudo** (`express.raw`), descarta repetidos por
-  `id` y responde 2xx; si tu proceso falla, responde 5xx y la API reintenta.
+  `id` y responde 2xx; si tu proceso falla, responde 5xx y la API reintenta. El servidor de ejemplo no
+  escribe datos fiscales del aviso en el log. Recuerda hasta 1.000 ids por instancia durante cuatro días;
+  al llenarse responde 503 a los avisos nuevos y al reiniciar pierde los ids. En una tienda real, registra
+  el id y su efecto en la misma transacción con un índice único.
+
+El servidor escucha en `127.0.0.1`. La conexión saliente a `FHN_API_URL` exige HTTPS salvo en loopback.
 
 Para registrar el webhook (llave admin): `POST /v1/webhooks {"url": "https://tu-tienda.hn/webhooks/factura-hn",
 "eventos": ["documento.emitido","documento.anulado","autorizacion.por_vencer","autorizacion.agotada"]}`. El

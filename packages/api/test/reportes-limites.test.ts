@@ -398,6 +398,103 @@ describe('respuesta transmitida', () => {
     expect(cortes).toEqual([false]);
   });
 
+  it('solo entrega el último bloque de un reporte de tamaño exacto después de confirmar la auditoría', async () => {
+    let iniciarAuditoria!: () => void;
+    let confirmarAuditoria!: () => void;
+    const iniciada = new Promise<void>((r) => { iniciarAuditoria = r; });
+    const confirmada = new Promise<void>((r) => { confirmarAuditoria = r; });
+    const texto = 'ñ'.repeat(TAMANO_PARTE); // exactamente dos partes en UTF-8
+    const { estado, promesa } = transmision(async (escribir) => {
+      await escribir(texto);
+    }, {
+      alTerminar: async () => {
+        iniciarAuditoria();
+        await confirmada;
+      },
+    });
+    const lector = (await promesa).cuerpo.getReader();
+    const primera = await lector.read();
+    let recibida = false;
+    const ultima = lector.read().then((r) => {
+      recibida = true;
+      return r;
+    });
+    try {
+      await iniciada;
+      expect(estado.abierta).toBe(false);
+      expect(recibida).toBe(false);
+    } finally {
+      confirmarAuditoria();
+    }
+    const final = await ultima;
+    const decoder = new TextDecoder();
+    expect(primera.value?.length).toBe(TAMANO_PARTE);
+    expect(final.value?.length).toBe(TAMANO_PARTE);
+    expect(decoder.decode(primera.value) + decoder.decode(final.value)).toBe(texto);
+    expect((await lector.read()).done).toBe(true);
+    expect(await hasta(() => estado.liberado === 1)).toBe(true);
+  });
+
+  it.each(['transacción', 'auditoría'])('retiene los bytes del último bloque si falla la %s', async (etapa) => {
+    const error = new Error(`falló la ${etapa}`);
+    const auditados: boolean[] = [];
+    const { estado, promesa } = transmision(async (escribir) => {
+      await escribir('a'.repeat(TAMANO_PARTE));
+    }, {
+      ejecutar: async (producir) => {
+        await producir({});
+        if (etapa === 'transacción') throw error;
+      },
+      alTerminar: async (_p, completo) => {
+        auditados.push(completo);
+        if (etapa === 'auditoría') throw error;
+      },
+    });
+    const lector = (await promesa).cuerpo.getReader();
+    await expect(lector.read()).rejects.toThrow(error.message);
+    expect(await hasta(() => estado.liberado === 1)).toBe(true);
+    expect(auditados).toEqual([etapa === 'auditoría']);
+  });
+
+  it('audita como incompleto un reporte cancelado sin ninguna escritura en curso', async () => {
+    let terminarProduccion!: () => void;
+    const fin = new Promise<void>((r) => { terminarProduccion = r; });
+    const auditados: boolean[] = [];
+    const { estado, promesa } = transmision(async (escribir) => {
+      await escribir('parte pendiente');
+      await fin;
+    }, {
+      alTerminar: async (_p, completo) => { auditados.push(completo); },
+    });
+    try {
+      await (await promesa).cuerpo.cancel();
+    } finally {
+      terminarProduccion();
+    }
+    expect(await hasta(() => estado.liberado === 1)).toBe(true);
+    expect(auditados).toEqual([false]);
+    expect(estado.registros).toEqual([]);
+  });
+
+  it('el plazo total corta la respuesta mientras espera el registro de auditoría', async () => {
+    let confirmarAuditoria!: () => void;
+    const confirmada = new Promise<void>((r) => { confirmarAuditoria = r; });
+    const { estado, promesa } = transmision(async (escribir) => {
+      await escribir('a'.repeat(TAMANO_PARTE));
+    }, {
+      alTerminar: () => confirmada,
+      duracionMaxMs: 50,
+    });
+    try {
+      const lector = (await promesa).cuerpo.getReader();
+      await expect(lector.read()).rejects.toThrow('La respuesta superó el tiempo máximo.');
+      expect(estado.liberado).toBe(0);
+    } finally {
+      confirmarAuditoria();
+    }
+    expect(await hasta(() => estado.liberado === 1)).toBe(true);
+  });
+
   it('un error del productor corta la respuesta con error (no un archivo truncado que parezca completo)', async () => {
     const { estado, promesa } = transmision(async (escribir) => {
       await escribir('a');

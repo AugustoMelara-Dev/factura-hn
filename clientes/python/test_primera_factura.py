@@ -3,7 +3,8 @@
     FHN_API_URL=http://127.0.0.1:8787 FHN_LLAVE=fhn_test_… python -m pytest clientes/python
 
 La llave es una de caja del tenant `demo` (`factura-hn-api demo llave --solo-llave`): CAI ficticio, documentos de
-prueba sin validez fiscal. Comprueba el correlativo, el total y la leyenda de prueba de lo que emite.
+prueba sin validez fiscal. Cada emisión verifica el modo del tenant con la misma llave antes del POST, incluso
+si se ejecuta la prueba de emisión por separado. Comprueba el correlativo, el total y la leyenda de prueba.
 """
 
 import json
@@ -27,15 +28,25 @@ LEYENDA_PRUEBA = "DOCUMENTO DE PRUEBA — SIN VALOR FISCAL"
 @pytest.fixture(scope="module")
 def cliente():
     llave = os.environ.get("FHN_LLAVE")
-    if not llave:
-        pytest.fail("Falta FHN_LLAVE: una llave de caja del demo (factura-hn-api demo llave --solo-llave).")
+    if not llave or not llave.startswith("fhn_test_"):
+        pytest.fail("FHN_LLAVE debe ser una llave fhn_test_ de caja del demo (factura-hn-api demo llave --solo-llave).")
     url = os.environ.get("FHN_API_URL", "http://127.0.0.1:8787")
-    with AuthenticatedClient(base_url=url, token=llave, raise_on_unexpected_status=True) as c:
+    with AuthenticatedClient(base_url=url, token=llave, raise_on_unexpected_status=True, follow_redirects=False) as c:
         yield c
+
+
+def verificar_tenant_de_prueba(cliente):
+    """Detiene el ejemplo si la sesión no confirma que la llave puede emitir en un tenant de prueba."""
+    r = obtener_sesion.sync_detailed(client=cliente)
+    if r.status_code != 200 or not isinstance(r.parsed, RespuestaSesion) or r.parsed.sesion.modo_tenant != "prueba":
+        pytest.fail("La API no confirmó que FHN_LLAVE pertenece a un tenant de prueba.")
+    if r.parsed.sesion.puede_emitir is not True:
+        pytest.fail("La sesión de prueba aún no puede emitir. Revisa pendientes en GET /v1/sesion.")
 
 
 def emitir(cliente, clave, repetida=False):
     """Emite factura.json con la clave dada. `repetida`: la clave ya se usó y la API devuelve la respuesta guardada."""
+    verificar_tenant_de_prueba(cliente)
     r = emitir_documento.sync_detailed(client=cliente, body=SolicitudEmision.from_dict(FACTURA), idempotency_key=clave)
     assert r.status_code == 201, r.content.decode("utf-8", "replace")
     assert isinstance(r.parsed, RespuestaEmision)
@@ -55,10 +66,7 @@ def total_esperado():
 
 
 def test_la_llave_es_de_prueba_y_puede_emitir(cliente):
-    r = obtener_sesion.sync(client=cliente)
-    assert isinstance(r, RespuestaSesion)
-    assert r.sesion.modo_tenant == "prueba"
-    assert r.sesion.puede_emitir, r.sesion.pendientes
+    verificar_tenant_de_prueba(cliente)
 
 
 def test_emite_una_factura_de_prueba(cliente):
@@ -94,13 +102,15 @@ def test_emite_una_factura_de_prueba(cliente):
 
     # Leyenda de prueba: el documento es de prueba y su representación impresa lo dice.
     assert doc.modo == DocumentoFiscalModo.PRUEBA
-    archivo_txt = primera.enlaces.txt.rsplit("/", 1)[-1]
-    texto = cliente.get_httpx_client().get(f"/v1/documentos/{archivo_txt}")
+    ruta_documento = f"/v1/documentos/{doc.numero}"
+    assert primera.enlaces.txt == f"{ruta_documento}.txt"
+    texto = cliente.get_httpx_client().get(f"{ruta_documento}.txt")
     assert texto.status_code == 200
     assert LEYENDA_PRUEBA in texto.text
 
     # El PDF del enlace.
-    pdf = cliente.get_httpx_client().get(primera.enlaces.pdf)
+    assert primera.enlaces.pdf == f"{ruta_documento}.pdf"
+    pdf = cliente.get_httpx_client().get(f"{ruta_documento}.pdf")
     assert pdf.status_code == 200
     assert pdf.content.startswith(b"%PDF")
 

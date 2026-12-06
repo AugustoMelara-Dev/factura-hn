@@ -2,7 +2,7 @@
  * Webhooks firmados con HMAC-SHA256 y reintentos (bandeja de salida `api_entregas`).
  *
  * Cada evento se encola **dentro de la transacción** de la operación que lo origina: si la emisión se
- * revierte, no sale ningún aviso; si se confirma, el aviso sale aunque la API se reinicie.
+ * revierte, no se encola ningún aviso; si se confirma, la entrega pendiente sobrevive al reinicio de la API.
  *
  * Cabeceras de cada entrega:
  * - `X-FacturaHN-Evento`: `documento.emitido`, `documento.anulado`, `autorizacion.por_vencer`, `autorizacion.agotada`
@@ -20,6 +20,7 @@ import { isIP } from 'node:net';
 import type pg from 'pg';
 import { AlmacenPostgres, esTransaccionPostgres, type TransaccionPostgres } from '@factura-hn/postgres';
 import { version as VERSION_PAQUETE } from '../package.json';
+import { gruposIpv6 } from './errores';
 
 export const EVENTOS_WEBHOOK = ['documento.emitido', 'documento.anulado', 'autorizacion.por_vencer', 'autorizacion.agotada'] as const;
 export type EventoWebhook = (typeof EVENTOS_WEBHOOK)[number];
@@ -47,7 +48,7 @@ export const ESPERA_MAXIMA_MS = 6 * 3600 * 1000;
 /**
  * Tiempo pasado el cual una pasada del despacho no reclama lotes nuevos de un tenant con más de un lote vencido
  * (30 s). Se revisa entre lotes: el lote en curso termina, así que con un receptor colgado una pasada puede
- * durar más (lote × tiempo máximo por entrega). El servidor omite al tenant en las pasadas siguientes mientras tanto (`enCurso`), así que no se entrega nada dos veces.
+ * durar más (lote × tiempo máximo por entrega). En el mismo proceso, `enCurso` evita solapar pasadas del tenant.
  */
 export const PRESUPUESTO_PASADA_MS = 30_000;
 /** Fluctuación de cada espera: ±20 %. Reparte en el tiempo los reintentos de muchas entregas que fallaron juntas. */
@@ -157,22 +158,6 @@ export class CofreSecretos {
 
 // --- Destinos (SSRF) ------------------------------------------------------------------------------------
 
-/** Expande una IPv6 a 8 grupos de 16 bits (admite `::` y una IPv4 al final). */
-function gruposIPv6(ip: string): number[] | null {
-  let x = ip.toLowerCase().split('%')[0]!;
-  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(x);
-  if (v4) {
-    const o = v4[1]!.split('.').map(Number);
-    x = x.slice(0, -v4[1]!.length) + `${((o[0]! << 8) | o[1]!).toString(16)}:${((o[2]! << 8) | o[3]!).toString(16)}`;
-  }
-  const [izq, der] = x.split('::') as [string, string | undefined];
-  const a = izq ? izq.split(':') : [];
-  const b = der !== undefined && der ? der.split(':') : [];
-  const relleno = der === undefined ? 0 : 8 - a.length - b.length;
-  const g = [...a, ...Array(relleno).fill('0'), ...b].map((h) => parseInt(h, 16));
-  return g.length === 8 && g.every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff) ? g : null;
-}
-
 /**
  * true si la IP no es unicast pública: privadas, loopback, enlace local, CGNAT, pruebas (198.18/15),
  * multicast, reservadas, y en IPv6 además ULA, site-local, NAT64, 6to4, Teredo, documentación y las que
@@ -187,7 +172,7 @@ export function esIPPrivada(ip: string): boolean {
       (a === 198 && (b === 18 || b === 19)) || a >= 224;
   }
   if (v === 6) {
-    const g = gruposIPv6(ip);
+    const g = gruposIpv6(ip.toLowerCase().split('%')[0]!);
     if (!g) return true;
     const ceros5 = g.slice(0, 5).every((n) => n === 0);
     if (ceros5 && (g[5] === 0xffff || g[5] === 0)) {
@@ -342,17 +327,26 @@ export interface OpcionesDespacho {
   reintentos?: { maxIntentos?: number; maxIntentosPrueba?: number; espera?: (intentos: number) => number };
 }
 
-/**
- * `id` es el bigserial interno; `entrega`, el UUID público; `arriendo`, el `proximo` del reclamo (en µs);
- * `anterior`, el secreto anterior si la gracia de una rotación sigue vigente.
- */
-interface Reclamada { id: string; entrega: string; evento: string; cuerpo: unknown; intentos: number; url: string; secreto: string; anterior: string | null; arriendo: string }
+/** `id` es el bigserial interno; `arriendo`, el `arrendada_hasta` del reclamo (en µs). */
+interface Reclamada { id: string; arriendo: string }
+
+/** Datos vigentes al iniciar el intento: `entrega` es el UUID público y `anterior` solo aplica durante la gracia. */
+interface DatosEnvio {
+  entrega: string;
+  evento: string;
+  cuerpo: unknown;
+  intentos: number;
+  url: string;
+  secreto: string;
+  anterior: string | null;
+}
 
 /**
  * Entrega los avisos pendientes cuyo momento llegó. Cada entrega se **reclama** en una transacción corta
- * (`FOR UPDATE SKIP LOCKED` y `proximo` adelantado como arrendamiento), el HTTP corre fuera de la
- * transacción y el resultado se registra después: un receptor lento no retiene conexiones ni candados, y
- * los tenants se atienden en paralelo. Varias réplicas pueden correrlo a la vez. Devuelve cuántas intentó.
+ * (`FOR UPDATE SKIP LOCKED` y `arrendada_hasta` por cinco minutos). Al iniciar cada envío se revisan el
+ * arriendo y la configuración vigente. El HTTP corre fuera de la transacción y el resultado se registra después:
+ * un receptor lento no retiene conexiones ni candados. La revisión no cancela envíos que ya arrancaron.
+ * Varias réplicas pueden correrlo a la vez. Devuelve cuántas intentó.
  */
 export async function despacharWebhooks(o: OpcionesDespacho): Promise<number> {
   const base = new AlmacenPostgres(o.pool, { rol: o.rol });
@@ -374,8 +368,45 @@ export async function despacharWebhooks(o: OpcionesDespacho): Promise<number> {
   return porTenant.reduce((a, b) => a + b, 0);
 }
 
-/** `proximo` en microsegundos desde 1970, exacto (un Date de JavaScript solo guarda milisegundos). */
-const MICROSEGUNDOS = "(extract(epoch FROM proximo) * 1000000)::bigint";
+/** `arrendada_hasta` en microsegundos desde 1970 (un Date de JavaScript solo guarda milisegundos). */
+const ARRIENDO_MICROSEGUNDOS = "(extract(epoch FROM arrendada_hasta) * 1000000)::bigint";
+
+/**
+ * Revisa cada entrega al salir de la cola, sin usar la configuración de cuando se reclamó el lote.
+ * El HTTP empieza después de devolver la conexión: una desactivación o rotación posterior a esta revisión
+ * puede coincidir con un envío que está arrancando.
+ */
+function revisarEntrega(almacen: AlmacenPostgres, reclamo: Reclamada): Promise<DatosEnvio | undefined> {
+  return almacen.transaccion(async (t) => {
+    const tx = comoTransaccionPostgres(t);
+    const parametros = [tx.tenant, reclamo.id, reclamo.arriendo];
+    const mismoReclamo = `e.tenant = $1 AND e.id = $2 AND e.estado = 'PENDIENTE' AND ${ARRIENDO_MICROSEGUNDOS} = $3::bigint`;
+    const { rows: [envio] } = await tx.consulta<DatosEnvio & { webhook_activo: boolean; tenant_activo: boolean }>(
+      `SELECT e.entrega, e.evento, e.cuerpo, e.intentos, w.url, w.secreto, w.activo AS webhook_activo,
+              t.activo AS tenant_activo, CASE WHEN w.anterior_hasta > statement_timestamp() THEN w.secreto_anterior END AS anterior
+         FROM api_entregas e
+         JOIN api_webhooks w ON w.id = e.webhook_id AND w.tenant = e.tenant
+         JOIN api_tenants t ON t.tenant = e.tenant
+        WHERE ${mismoReclamo} AND e.arrendada_hasta > statement_timestamp()`,
+      parametros,
+    );
+    if (!envio) return;
+    if (!envio.tenant_activo) {
+      // Sigue pendiente y se podrá reclamar al reactivar el tenant, sin esperar a que venza el arriendo.
+      await tx.consulta(`UPDATE api_entregas e SET arrendada_hasta = NULL WHERE ${mismoReclamo}`, parametros);
+      return;
+    }
+    if (!envio.webhook_activo) {
+      await tx.consulta(
+        `UPDATE api_entregas e SET estado = 'FALLIDA', arrendada_hasta = NULL, ultimo_error = 'Webhook desactivado'
+          WHERE ${mismoReclamo}`,
+        parametros,
+      );
+      return;
+    }
+    return envio;
+  });
+}
 
 /**
  * Atiende un tenant: reclama un lote, lo entrega y, si el lote vino lleno, reclama el siguiente, hasta que no
@@ -386,64 +417,76 @@ async function despacharTenant(o: OpcionesDespacho, base: AlmacenPostgres, tenan
   const almacen = base.paraTenant(tenant);
   const lote = o.lote ?? 20;
   const fin = Date.now() + (o.presupuestoMs ?? PRESUPUESTO_PASADA_MS);
-  // Lo ya intentado en esta pasada no se vuelve a reclamar en ella, aunque su próximo intento ya haya llegado.
-  const intentadas: string[] = [];
+  // Lo ya reclamado no se vuelve a reclamar en la misma pasada, aunque su próximo intento ya haya llegado.
+  const excluidas: string[] = [];
+  let intentadas = 0;
   for (;;) {
-    const n = await despacharLote(o, almacen, tenant, lote, ahora, intentadas);
-    if (n < lote || Date.now() >= fin) return intentadas.length;
+    const r = await despacharLote(o, almacen, lote, ahora, excluidas);
+    intentadas += r.intentadas;
+    if (r.reclamadas < lote || Date.now() >= fin) return intentadas;
   }
 }
 
 async function despacharLote(
   o: OpcionesDespacho,
   almacen: AlmacenPostgres,
-  tenant: string,
   lote: number,
   ahora: () => Date,
-  intentadas: string[],
-): Promise<number> {
+  excluidas: string[],
+): Promise<{ reclamadas: number; intentadas: number }> {
   const reclamadas = await almacen.transaccion(async (t) => {
     const tx = comoTransaccionPostgres(t);
     // Lo pendiente de un webhook desactivado ya no se entrega.
     await tx.consulta(
-      `UPDATE api_entregas e SET estado = 'FALLIDA', ultimo_error = 'Webhook desactivado'
-         FROM api_webhooks w WHERE w.id = e.webhook_id AND e.tenant = $1 AND e.estado = 'PENDIENTE' AND NOT w.activo`,
-      [tenant],
+      `UPDATE api_entregas e SET estado = 'FALLIDA', arrendada_hasta = NULL, ultimo_error = 'Webhook desactivado'
+         FROM api_webhooks w, api_tenants t
+        WHERE w.id = e.webhook_id AND w.tenant = e.tenant AND t.tenant = e.tenant AND t.activo
+          AND e.tenant = $1 AND e.estado = 'PENDIENTE' AND NOT w.activo`,
+      [tx.tenant],
     );
-    const r = await tx.consulta<Omit<Reclamada, 'arriendo'>>(
-      `SELECT e.id, e.entrega, e.evento, e.cuerpo, e.intentos, w.url, w.secreto,
-              CASE WHEN w.anterior_hasta > now() THEN w.secreto_anterior END AS anterior
-         FROM api_entregas e JOIN api_webhooks w ON w.id = e.webhook_id
-        WHERE e.tenant = $1 AND e.estado = 'PENDIENTE' AND e.proximo <= now() AND w.activo AND NOT (e.id = ANY($3::bigint[]))
+    const r = await tx.consulta<{ id: string }>(
+      `SELECT e.id FROM api_entregas e
+         JOIN api_webhooks w ON w.id = e.webhook_id AND w.tenant = e.tenant
+         JOIN api_tenants t ON t.tenant = e.tenant
+        WHERE e.tenant = $1 AND e.estado = 'PENDIENTE' AND e.proximo <= statement_timestamp() AND w.activo AND t.activo
+          AND (e.arrendada_hasta IS NULL OR e.arrendada_hasta <= statement_timestamp())
+          AND NOT (e.id = ANY($3::bigint[]))
         ORDER BY e.id LIMIT $2 FOR UPDATE OF e SKIP LOCKED`,
-      [tenant, lote, intentadas],
+      [tx.tenant, lote, excluidas],
     );
     if (!r.rows.length) return [];
-    intentadas.push(...r.rows.map((e) => String(e.id)));
-    // El arrendamiento: `proximo` adelantado 5 minutos. Se guarda el valor exacto (en microsegundos) para que la
-    // escritura del resultado solo aplique si nadie más reclamó la entrega mientras tanto.
-    const a = await tx.consulta<{ id: string; arriendo: string }>(
-      `UPDATE api_entregas SET proximo = now() + interval '5 minutes' WHERE id = ANY($1::bigint[])
-       RETURNING id, ${MICROSEGUNDOS} AS arriendo`,
+    // Reclamar no cambia `proximo`. Se guarda el arriendo exacto para que la revisión y el resultado solo
+    // apliquen si el reclamo sigue siendo el mismo.
+    const a = await tx.consulta<Reclamada>(
+      `UPDATE api_entregas SET arrendada_hasta = statement_timestamp() + interval '5 minutes' WHERE id = ANY($1::bigint[])
+       RETURNING id, ${ARRIENDO_MICROSEGUNDOS} AS arriendo`,
       [r.rows.map((e) => e.id)],
     );
     const arriendos = new Map(a.rows.map((f) => [String(f.id), f.arriendo]));
     return r.rows.map((e) => ({ ...e, arriendo: arriendos.get(String(e.id))! }));
   });
-  const resultados: ({ e: Reclamada } & Resultado)[] = [];
+  excluidas.push(...reclamadas.map((e) => String(e.id)));
+  const erroresRevision: unknown[] = [];
+  const resultados: (Reclamada & Pick<DatosEnvio, 'evento' | 'intentos'> & Resultado)[] = [];
   const cola = [...reclamadas];
   // Cada entrega por su cuenta: un error inesperado con una (p. ej. un secreto que no se descifra) la marca a ella
   // y no tumba el lote. Si tumbara el lote, las que ya salieron se volverían a enviar al vencer el arriendo.
   await Promise.all(
     Array.from({ length: Math.min(o.paralelas ?? 4, cola.length) }, async () => {
       for (let e = cola.shift(); e; e = cola.shift()) {
+        const envio = await revisarEntrega(almacen, e).catch((err: unknown) => {
+          // Sin poder revalidar, no envíes ni gastes un intento. El arriendo vence y la entrega se podrá reclamar.
+          erroresRevision.push(err);
+          return undefined;
+        });
+        if (!envio) continue;
         let r: Resultado;
         try {
-          r = await entregar(o, e);
+          r = await entregar(o, envio);
         } catch (err) {
           r = { ok: false, codigo: null, error: `Error interno al entregar: ${(err as Error).message}` };
         }
-        resultados.push({ e, ...r });
+        resultados.push({ ...e, evento: envio.evento, intentos: envio.intentos, ...r });
       }
     }),
   );
@@ -453,21 +496,24 @@ async function despacharLote(
     const espera = o.reintentos?.espera ?? ((n: number) => esperaReintento(n));
     await almacen.transaccion(async (t) => {
       const tx = comoTransaccionPostgres(t);
-      for (const { e, ok, codigo, error, definitiva } of resultados) {
-        const intentos = e.intentos + 1;
-        const tope = e.evento === 'webhook.prueba' ? maxIntentosPrueba : maxIntentos;
+      for (const { id, arriendo, evento, intentos: previos, ok, codigo, error, definitiva } of resultados) {
+        const intentos = previos + 1;
+        const tope = evento === 'webhook.prueba' ? maxIntentosPrueba : maxIntentos;
         const estado = ok ? 'ENTREGADA' : definitiva || intentos >= tope ? 'FALLIDA' : 'PENDIENTE';
-        // Si el arrendamiento venció y otra pasada ya reclamó (o entregó) la entrega, este resultado se descarta:
-        // nunca devuelve a PENDIENTE una entrega ENTREGADA ni pisa el conteo de intentos de la otra pasada.
+        // El vencimiento permite reclamar de nuevo. Mientras el arriendo siga siendo el mismo, puede cerrar
+        // la entrega; si se reemplazó o se limpió al reprogramar, descarta el resultado.
         await tx.consulta(
-          `UPDATE api_entregas SET estado = $2, intentos = $3, proximo = $4, ultimo_codigo = $5, ultimo_error = $6
-            WHERE id = $1 AND estado = 'PENDIENTE' AND ${MICROSEGUNDOS} = $7::bigint`,
-          [e.id, estado, intentos, new Date(ahora().getTime() + espera(intentos)), codigo, error, e.arriendo],
+          `UPDATE api_entregas SET estado = $2, intentos = $3, proximo = $4, ultimo_codigo = $5, ultimo_error = $6,
+                                  arrendada_hasta = NULL
+            WHERE id = $1 AND estado = 'PENDIENTE' AND ${ARRIENDO_MICROSEGUNDOS} = $7::bigint`,
+          [id, estado, intentos, new Date(ahora().getTime() + espera(intentos)), codigo, error, arriendo],
         );
       }
     });
   }
-  return resultados.length;
+  // Registra primero los resultados válidos del lote, incluso si falló la consulta de otra entrega.
+  if (erroresRevision.length) throw erroresRevision[0];
+  return { reclamadas: reclamadas.length, intentadas: resultados.length };
 }
 
 /** Resultado de una entrega. `definitiva`: el fallo no se arregla reintentando y la entrega pasa a FALLIDA ya. */
@@ -478,13 +524,16 @@ export const ERROR_SECRETO_ILEGIBLE =
   'No se pudo descifrar el secreto del webhook: FHN_CLAVE_CIFRADO falta o no es la que lo cifró. Arranca con la clave ' +
   'original, o rota el secreto sin gracia (POST /v1/webhooks/{id}/rotar-secreto con {"graciaHoras": 0}) y reenvía la entrega.';
 
-async function entregar(o: OpcionesDespacho, e: Reclamada): Promise<Resultado> {
+async function entregar(o: OpcionesDespacho, e: DatosEnvio): Promise<Resultado> {
   const problema = problemaDeURL(e.url, o.permitirRedInterna);
   if (problema) return { ok: false, codigo: null, error: problema };
   const cuerpo = JSON.stringify({ id: e.entrega, ...(e.cuerpo as object) });
   const t = Math.floor((o.ahora ?? (() => new Date()))().getTime() / 1000);
   let secretos: string[];
   try {
+    if (o.cofre.cifra && (e.secreto.startsWith('plano:') || e.anterior?.startsWith('plano:'))) {
+      return { ok: false, codigo: null, error: 'El secreto del webhook requiere recifrado antes de enviar.', definitiva: true };
+    }
     secretos = e.anterior ? [o.cofre.leer(e.anterior), o.cofre.leer(e.secreto)] : [o.cofre.leer(e.secreto)];
   } catch {
     // Reintentar con la misma clave daría lo mismo: falla ya, con el motivo, y no frena al resto del lote.

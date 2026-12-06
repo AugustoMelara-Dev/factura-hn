@@ -1,13 +1,13 @@
 # Publicación en npm con changesets y publicación de confianza (trusted publishing, OIDC).
 #
 # Apagado hasta que el responsable lo active: corre solo en main y si la variable del repositorio PUBLICAR_NPM vale
-# "true". Tres trabajos, cada uno con solo los permisos que usa:
-# - verificar: instala, compila y prueba, sin permisos de escritura ni OIDC. Guarda los dist/ compilados y dice si
-#   alguna versión de package.json aún no está en npm.
+# "true". El ref debe estar protegido; el entorno npm también requiere configuración en GitHub (ver abajo).
+# - verificar: instala, compila, prueba contra PostgreSQL efímero y empaqueta sin permisos de escritura ni OIDC.
+#   Guarda los tarballs comprobados y su índice de integridad; dice si alguna versión aún no está en npm.
 # - version: con changesets pendientes, abre o actualiza el PR «Versión de paquetes» (`pnpm run version`).
-# - publicar: sin changesets pendientes y con algo que publicar (al fusionar ese PR), sube a npm los dist/ que
-#   verificó el primer trabajo. Solo este usa el entorno npm (aprobación del responsable) y el token OIDC, y no
-#   instala dependencias: ningún script de instalación corre con permiso de publicar.
+# - publicar: sin changesets pendientes y con algo que publicar (al fusionar ese PR), sube exactamente esos .tgz.
+#   No instala dependencias ni corre los scripts de los paquetes. En Settings > Environments, configura «npm»
+#   con revisores obligatorios y solo la rama main. Nombrar el entorno en YAML no configura dichas protecciones.
 #
 # Sin tokens ni secretos de npm: npm (>= 11.5.1) cambia el token OIDC de GitHub por una credencial de un solo
 # uso y firma la procedencia. Cada paquete tiene en npmjs.com un «Trusted Publisher» con este repositorio, el
@@ -27,20 +27,36 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   verificar:
-    if: vars.PUBLICAR_NPM == 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      vars.PUBLICAR_NPM == 'true' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.repository == 'AugustoMelara-Dev/factura-hn'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_DB: factura_hn_pruebas
+          POSTGRES_HOST_AUTH_METHOD: trust # solo el servicio efímero de este trabajo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       TZ: UTC
     outputs:
       pendientes: ${{ steps.pendientes.outputs.pendientes }}
+      tarballs: ${{ steps.tarballs.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,14 +73,27 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
-      - run: node scripts/verificar-dist.mjs
+      - name: Regresiones con Postgres, catálogo sin omisiones y humo desde dist
+        env:
+          FHN_PG_URL: postgres://postgres@127.0.0.1:5432/factura_hn_pruebas
+        run: |
+          pnpm test:pg
+          pnpm calidad:owasp
+          node scripts/humo.mjs api
+      - name: Comprobar los tarballs publicables
+        env:
+          FHN_RELEASE_DIR: ${{ runner.temp }}/fhn-release
+        run: |
+          node scripts/verificar-dist.mjs --tarballs="$FHN_RELEASE_DIR"
+          node scripts/humo.mjs sdk demo mcp --tarballs="$FHN_RELEASE_DIR"
       - name: ¿Hay versiones que aún no están en npm?
         id: pendientes
         run: node scripts/publicar.mjs --pendientes
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
-          path: packages/*/dist
+          name: fhn-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fhn-release
           if-no-files-found: error
           retention-days: 7
 
@@ -100,7 +129,8 @@ jobs:
   publicar:
     needs: [verificar, version]
     if: >-
-      vars.PUBLICAR_NPM == 'true' && github.ref == 'refs/heads/main' &&
+      vars.PUBLICAR_NPM == 'true' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.repository == 'AugustoMelara-Dev/factura-hn' &&
       needs.version.outputs.hay-changesets == 'false' && needs.verificar.outputs.pendientes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -112,7 +142,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # las etiquetas se crean con la API de GitHub
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # Node fijado a una versión exacta: su npm viene en la misma descarga (24.22.3 trae npm 11.19.1; la
       # publicación de confianza pide >= 11.5.1 y scripts/publicar.mjs lo comprueba). Así no se instala otro npm
       # desde el registro (`npm install -g npm@…`) en el trabajo que tiene el token OIDC. Al subir esta versión,
@@ -122,16 +151,18 @@ jobs:
           node-version: 24.22.3
           registry-url: https://registry.npmjs.org
       - run: npm --version
-      # Lo compilado y probado en «verificar». pnpm pack no necesita node_modules: aquí no se instala nada.
+      # Mismo run y el ID exacto del artefacto de «verificar»; publicar.mjs comprueba su commit y sus hashes.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
-          path: packages
+          artifact-ids: ${{ needs.verificar.outputs.tarballs }}
+          path: ${{ runner.temp }}/fhn-release
+          merge-multiple: true
       - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          # Empaqueta con pnpm y sube con npm (scripts/publicar.mjs): npm hace el intercambio OIDC. publicar.mjs
+          # Sube los tarballs con npm (scripts/publicar.mjs): npm hace el intercambio OIDC. publicar.mjs
           # escribe en CHANGESETS_OUTPUT las etiquetas, y la acción crea cada etiqueta y su release en GitHub.
           publish-script: node scripts/publicar.mjs
         env:
+          FHN_RELEASE_DIR: ${{ runner.temp }}/fhn-release
           # Procedencia explícita. Va solo aquí, no en publishConfig: la publicación manual no tiene OIDC.
           NPM_CONFIG_PROVENANCE: 'true'

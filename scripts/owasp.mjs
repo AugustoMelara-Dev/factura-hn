@@ -31,9 +31,11 @@ const RIESGOS = {
 const dir = mkdtempSync(join(tmpdir(), 'fhn-owasp-'));
 const salida = join(dir, 'owasp.json');
 const inicio = Date.now();
-spawnSync('pnpm', ['--filter', '@factura-hn/api', 'exec', 'vitest', 'run', 'test/owasp', '--reporter=json', `--outputFile=${salida}`], {
+const windows = process.platform === 'win32';
+const formato = ['--reporter=json', `--outputFile=${windows ? `"${salida}"` : salida}`];
+const vitest = spawnSync('pnpm', ['--filter', '@factura-hn/api', 'exec', 'vitest', 'run', 'test/owasp', ...formato], {
   stdio: ['ignore', 'ignore', 'inherit'],
-  shell: process.platform === 'win32',
+  shell: windows,
 });
 let informe;
 try {
@@ -59,4 +61,4 @@ const total = filas.reduce((a, f) => ({ pasan: a.pasan + f.pasan, fallan: a.fall
 // Un riesgo con una prueba omitida no cuenta como cubierto: una omitida no prueba nada de su control.
 const cubiertos = filas.filter((f) => f.pasan > 0 && f.fallan === 0 && f.omitidas === 0).length;
 console.log(`\nRiesgos cubiertos sin fallas: ${cubiertos}/10 · pruebas: ${total.pasan} pasan, ${total.fallan} fallan, ${total.omitidas} omitidas · ${((Date.now() - inicio) / 1000).toFixed(0)} s`);
-process.exit(cubiertos === 10 ? 0 : 1);
+process.exit(cubiertos === 10 && vitest.status === 0 ? 0 : 1);
