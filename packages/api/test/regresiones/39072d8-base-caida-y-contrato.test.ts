@@ -18,6 +18,9 @@ import * as ayuda from '../ayuda';
 import { cerrarPool, poolPrueba, ROL, tenantListo, URL_PG, venta } from '../ayuda';
 import { puertoLibre } from './apoyo-api';
 
+/** Estas pruebas no miden el limitador: sin él, una corrida rápida no termina en 429. */
+const SIN_LIMITES = { limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteTenantSolicitudes: { porSegundo: 100_000, rafaga: 100_000 } };
+
 afterAll(cerrarPool);
 
 const cofre = (ayuda as { cofrePrueba?: CofreSecretos }).cofrePrueba ?? new CofreSecretos(null);
@@ -110,7 +113,7 @@ describe.skipIf(!URL_PG)('39072d8', () => {
   }, 300_000);
 
   it('B106: un cuerpo sin Content-Type JSON da 415 con la forma de error JSON', async () => {
-    const { app, llaveAdmin } = await tenantListo();
+    const { app, llaveAdmin } = await tenantListo(SIN_LIMITES);
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom('/v1/emisores', '/v1/documentos', '/v1/llaves', '/v1/webhooks', '/v1/autorizaciones'),

@@ -12,13 +12,16 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { CofreSecretos, despacharWebhooks } from '../../src/webhooks';
 import { cerrarPool, cliente, crearCaja, poolPrueba, ROL, tenantListo, URL_PG, venta } from '../ayuda';
 
+/** Estas pruebas no miden el limitador: sin él, una corrida rápida no termina en 429. */
+const SIN_LIMITES = { limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteTenantSolicitudes: { porSegundo: 100_000, rafaga: 100_000 } };
+
 afterAll(cerrarPool);
 
 const CLAVE = Buffer.alloc(32, 11).toString('base64');
 
 describe.skipIf(!URL_PG)('9c05751', () => {
   it('B121: toda respuesta JSON declara charset=utf-8, también errores, 404, /salud y /openapi.json', async () => {
-    const { app, llaveAdmin } = await tenantListo();
+    const { app, llaveAdmin } = await tenantListo(SIN_LIMITES);
     const conLlave = cliente(app, llaveAdmin);
     const sinLlave = cliente(app, null);
     const solicitudes: Array<() => Promise<Response>> = [
@@ -45,7 +48,7 @@ describe.skipIf(!URL_PG)('9c05751', () => {
   }, 300_000);
 
   it('B122: una emisión sin Idempotency-Key responde 400 con el código propio IDEMPOTENCY_KEY', async () => {
-    const { admin } = await tenantListo();
+    const { admin } = await tenantListo(SIN_LIMITES);
     await fc.assert(
       fc.asyncProperty(fc.constantFrom('1.00', '100.00', '9999.99', '-1'), fc.boolean(), async (precio, otraCabecera) => {
         const r = await admin('POST', '/v1/documentos', venta(precio), otraCabecera ? { 'x-otra': 'a' } : {});

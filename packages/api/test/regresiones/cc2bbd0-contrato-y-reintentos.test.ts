@@ -14,6 +14,9 @@ import { CofreSecretos, despacharWebhooks } from '../../src/webhooks';
 import * as ayuda from '../ayuda';
 import { cerrarPool, poolPrueba, ROL, tenantListo, URL_PG, venta } from '../ayuda';
 
+/** Estas pruebas no miden el limitador: sin él, una corrida rápida no termina en 429. */
+const SIN_LIMITES = { limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteTenantSolicitudes: { porSegundo: 100_000, rafaga: 100_000 } };
+
 afterAll(cerrarPool);
 
 const cofre = (ayuda as { cofrePrueba?: CofreSecretos }).cofrePrueba ?? new CofreSecretos(null);
@@ -67,7 +70,7 @@ describe('cc2bbd0: contrato sin base', () => {
 
 describe.skipIf(!URL_PG)('cc2bbd0', () => {
   it('B96: un cuerpo que no es JSON da 400 con la forma de error JSON en cualquier operación que recibe JSON', async () => {
-    const { app, llaveAdmin } = await tenantListo();
+    const { app, llaveAdmin } = await tenantListo(SIN_LIMITES);
     const rutas = ['/v1/documentos', '/v1/llaves', '/v1/webhooks', '/v1/autorizaciones'];
     await fc.assert(
       fc.asyncProperty(fc.constantFrom(...rutas), noJson, async (ruta, texto) => {

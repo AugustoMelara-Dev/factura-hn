@@ -8,6 +8,9 @@ import { crearApp } from '../../src/app';
 import { crearLlaveOperador, iniciarLocal } from '../../src/operador';
 import { caiAleatorio, cerrarPool, cliente, crearCaja, poolPrueba, ROL, tenantListo, URL_PG } from '../ayuda';
 
+/** Estas pruebas no miden el limitador: sin él, una corrida rápida no termina en 429. */
+const SIN_LIMITES = { limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteTenantSolicitudes: { porSegundo: 100_000, rafaga: 100_000 } };
+
 afterAll(cerrarPool);
 const LARGO = 600_000;
 const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'.split('');
@@ -38,7 +41,7 @@ describe.skipIf(!URL_PG)('74a8eea: límite por llave y CAI ficticios', () => {
   }, LARGO);
 
   it('B85: un CAI ficticio no se registra sin «prueba: true» en un tenant real, y el tenant demo no acepta CAI reales', async () => {
-    const { admin } = await tenantListo();
+    const { admin } = await tenantListo(SIN_LIMITES);
     const pool = await poolPrueba();
     await iniciarLocal(pool, { demo: true, rol: ROL });
     const app = crearApp({ pool, modo: 'local', rol: ROL, registrar: () => undefined });

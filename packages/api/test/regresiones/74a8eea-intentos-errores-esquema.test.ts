@@ -14,6 +14,9 @@ import { arrancar } from '../../src/servidor';
 import { cerrarPool, tenantListo, URL_PG, venta } from '../ayuda';
 import { baseTemporal, puertoLibre } from './apoyo-api';
 
+/** Estas pruebas no miden el limitador: sin él, una corrida rápida no termina en 429. */
+const SIN_LIMITES = { limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteTenantSolicitudes: { porSegundo: 100_000, rafaga: 100_000 } };
+
 afterAll(cerrarPool);
 
 const llaveFalsa = () => `fhn_${randomBytes(6).toString('hex')}_${randomBytes(32).toString('base64url')}`;
@@ -62,18 +65,12 @@ describe.skipIf(!URL_PG)('74a8eea', () => {
   }, 300_000);
 
   it('B89: un cuerpo con la forma equivocada da 400 en español, con el campo en error.campo', async () => {
-    const { admin } = await tenantListo();
+    const { admin } = await tenantListo(SIN_LIMITES);
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom(...CORRUPCIONES).chain((c) => fc.record({ ruta: fc.constant(c.ruta), valor: fc.constantFrom(...c.valores) })),
         async ({ ruta, valor }) => {
-          // B78 (arriba) agota las fichas de la dirección; un 429 no es lo que se prueba: se espera y se repite.
-          let r = await admin('POST', '/v1/documentos', corromper(venta(), ruta, valor), { 'idempotency-key': randomUUID() });
-          for (let intento = 0; r.status === 429 && intento < 10; intento++) {
-            await r.body?.cancel();
-            await new Promise((listo) => setTimeout(listo, 1000 * Number(r.headers.get('retry-after') ?? 1)));
-            r = await admin('POST', '/v1/documentos', corromper(venta(), ruta, valor), { 'idempotency-key': randomUUID() });
-          }
+          const r = await admin('POST', '/v1/documentos', corromper(venta(), ruta, valor), { 'idempotency-key': randomUUID() });
           const cuerpo = (await r.json()) as { error: { codigo: string; mensaje: string; campo?: unknown } };
           const caso = `${ruta.join('.')} = ${JSON.stringify(valor)}`;
           expect(r.status, caso).toBe(400);
