@@ -109,7 +109,10 @@ try {
   esperar(sql("SELECT rolsuper OR rolbypassrls OR rolcreaterole FROM pg_roles WHERE rolname = 'fhn_api'") === 'f', 'fhn_api no tiene privilegios de dueño');
   esperar((await http('/salud')).estado === 200, 'el negocio responde /salud 200');
   esperar(sql("SELECT count(*) FROM pg_stat_activity WHERE usename = 'fhn_api'") !== '0', 'la API está conectada como fhn_api');
-  esperar(sql("SELECT count(*) FROM pg_stat_activity WHERE usename = 'postgres' AND application_name <> 'psql'") === '0', 'la API no tiene conexiones del dueño');
+  // Por la red (client_addr) solo llegan los otros contenedores; psql de estas comprobaciones va por el socket.
+  esperar(sql("SELECT count(*) FROM pg_stat_activity WHERE usename = 'postgres' AND client_addr IS NOT NULL") === '0', 'nadie está conectado como dueño por la red');
+  const urlDueño = execFileSync('docker', ['compose', 'exec', '-T', 'api', 'printenv', 'FHN_MIGRAR_URL'], { cwd: RAIZ, env, encoding: 'utf8' }).trim();
+  esperar(urlDueño === '', 'el contenedor de la API no recibe la URL del dueño');
   const salida = sh(llaveAdmin, { capturar: true, entorno: dueño });
   const admin = /\bfhn_live_[0-9a-f]+_[A-Za-z0-9_-]+/.exec(salida)?.[0];
   esperar(Boolean(admin), 'operador imprime la llave admin del negocio');

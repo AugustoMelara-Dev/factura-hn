@@ -84,8 +84,9 @@ test('autoalojamiento: restaurar en una instalación nueva crea los roles antes 
   assert.ok(restaurar, 'bloque con pg_restore');
   const l = restaurar.codigo.trim().split('\n');
   const i = (patron) => l.findIndex((x) => patron.test(x));
-  assert.ok(i(/CREATE ROLE fhn_api /) >= 0 && i(/CREATE ROLE fhn_app /) >= 0, 'crea fhn_api y fhn_app');
-  assert.ok(i(/CREATE ROLE fhn_api /) < i(/pg_restore/) && i(/CREATE ROLE fhn_app /) < i(/pg_restore/), 'los roles van antes');
+  // fhn_api la crea el script de inicio al levantar db en el volumen nuevo; fhn_app se crea a mano.
+  assert.ok(i(/up -d --wait db$/) >= 0 && i(/CREATE ROLE fhn_app /) >= 0, 'levanta db (crea fhn_api) y crea fhn_app');
+  assert.ok(i(/up -d --wait db$/) < i(/pg_restore/) && i(/CREATE ROLE fhn_app /) < i(/pg_restore/), 'los roles van antes');
   assert.match(l[i(/pg_restore/)], /--single-transaction --exit-on-error/);
   assert.ok(i(/run --rm --build operador/) > i(/pg_restore/), 'operador prepara la base restaurada');
   assert.match(l.at(-1), /up -d --build --wait api$/);
