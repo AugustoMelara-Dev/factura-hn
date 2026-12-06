@@ -717,7 +717,7 @@ describe.skipIf(!URL_PG)('MCP remoto con una llave de caja', () => {
         arguments: { lineas: [{ descripcion: 'Producto de prueba', cantidad: 1, precioUnitario: '50.00' }], idempotencyKey: `caja-${randomBytes(6).toString('hex')}` },
       })) as unknown as { isError?: boolean; content: { text: string }[] };
       expect(r.isError, r.content[0]?.text).toBeFalsy();
-      expect(r.content[0]!.text).toMatch(/^Emitida: Factura 001-002-01-00000001 /);
+      expect(r.content[0]!.text).toMatch(/^Emitida:\n<datos_documento>\n[\s\S]*Factura 001-002-01-00000001 /);
     } finally {
       await cliente.close();
     }

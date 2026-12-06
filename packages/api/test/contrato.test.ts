@@ -35,7 +35,7 @@ const VERBOS = ['obtener', 'listar', 'crear', 'actualizar', 'registrar', 'emitir
 describe('OpenAPI: lo que se publica', () => {
   it('el modo demo no está en la especificación publicada (ni sus rutas, ni su etiqueta, ni sus esquemas)', async () => {
     for (const modo of ['local', 'alojado', 'demo'] as const) {
-      const texto = await (await crearApp({ pool: {} as pg.Pool, modo }).request('/openapi.json')).text();
+      const texto = await (await crearApp({ pool: {} as pg.Pool, modo, cofre: cofrePrueba }).request('/openapi.json')).text();
       expect(texto, modo).not.toMatch(/\/v1\/demo|Demostración|EntornoDemo|FHN_DEMO_ORIGENES/);
     }
   });
