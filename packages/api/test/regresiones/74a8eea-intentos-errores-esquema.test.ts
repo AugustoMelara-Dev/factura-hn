@@ -67,7 +67,13 @@ describe.skipIf(!URL_PG)('74a8eea', () => {
       fc.asyncProperty(
         fc.constantFrom(...CORRUPCIONES).chain((c) => fc.record({ ruta: fc.constant(c.ruta), valor: fc.constantFrom(...c.valores) })),
         async ({ ruta, valor }) => {
-          const r = await admin('POST', '/v1/documentos', corromper(venta(), ruta, valor), { 'idempotency-key': randomUUID() });
+          // B78 (arriba) agota las fichas de la dirección; un 429 no es lo que se prueba: se espera y se repite.
+          let r = await admin('POST', '/v1/documentos', corromper(venta(), ruta, valor), { 'idempotency-key': randomUUID() });
+          for (let intento = 0; r.status === 429 && intento < 10; intento++) {
+            await r.body?.cancel();
+            await new Promise((listo) => setTimeout(listo, 1000 * Number(r.headers.get('retry-after') ?? 1)));
+            r = await admin('POST', '/v1/documentos', corromper(venta(), ruta, valor), { 'idempotency-key': randomUUID() });
+          }
           const cuerpo = (await r.json()) as { error: { codigo: string; mensaje: string; campo?: unknown } };
           const caso = `${ruta.join('.')} = ${JSON.stringify(valor)}`;
           expect(r.status, caso).toBe(400);
