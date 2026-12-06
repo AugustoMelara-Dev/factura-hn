@@ -169,10 +169,13 @@ La actualización desde 0.4.0 se probó con los paquetes publicados y una base c
 
    No cambia ni borra ningún documento: números, estados, notas y bitácora se releen iguales, y los correlativos
    siguen donde quedaron.
-3. **Sin ventas mientras migra.** En PostgreSQL la columna nueva se calcula para cada documento existente:
-   `ALTER TABLE` reescribe `fhn_documentos` y la bloquea mientras dura. Con muchos documentos, hazlo en una ventana
-   sin ventas.
-4. **Comprueba** que `SELECT clave FROM fhn_migraciones` incluye `esquema-v7` (y `rls-<rol>-v7` si usas RLS).
+   La API, además, sube su propio esquema (tablas `api_*`) de v10 a v14: solo agrega columnas y tablas. Los
+   webhooks, sus secretos, las llaves y las claves de idempotencia siguen funcionando.
+3. **Sin ventas mientras migra.** En PostgreSQL, una restricción nueva revisa cada documento existente y la columna
+   nueva se calcula para cada uno: `ALTER TABLE` reescribe `fhn_documentos` y la bloquea mientras dura. Con muchos
+   documentos, hazlo en una ventana sin ventas.
+4. **Comprueba** que `SELECT clave FROM fhn_migraciones` incluye `esquema-v7` (y `rls-<rol>-v7` si usas RLS; con la
+   API, también `api-v14-<rol>`).
 
 **Si lees `fhn_documentos` con `SELECT *`.** La tabla tiene una columna más al final, `referencia`: el número del
 documento que modifica una nota (el mismo valor que `datos->'referencia'->>'numero'`; vacía en las facturas). Es

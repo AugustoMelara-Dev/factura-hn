@@ -31,3 +31,28 @@ URL_PG=postgres://postgres@127.0.0.1:54329/fhn_actualizacion bash verificacion/a
 ## Resultado
 
 6 de diciembre de 2026, PostgreSQL 16.16, Node 24.22.1: 49 comprobaciones, 49 bien (`RESULTADO: todo bien`).
+
+## API REST y webhooks
+
+La API no se publica en npm. Por eso se probó aparte: se arrancó la API de la etiqueta `factura-hn@0.4.0` y, sobre
+la misma base, la de este repositorio, con la configuración de «Poner en marcha un negocio» (`DATABASE_URL` con el
+rol restringido y RLS, `FHN_MIGRAR_URL` con el dueño de las tablas). La API nueva migró sola al arrancar:
+`esquema-v7`, `rls-<rol>-v7` y su propio esquema de v10 a v14.
+
+Con 0.4.0 se crearon:
+- 40 facturas en dos puntos de emisión;
+- 6 notas de crédito parciales y totales;
+- 4 anulaciones;
+- claves de idempotencia repetidas;
+- 2 webhooks con 51 entregas.
+
+Después de actualizar, las 19 comprobaciones dieron bien:
+- **Base de datos:** todas las filas de `fhn_*` y `api_*` quedaron idénticas en sus columnas existentes.
+- **REST:** los 46 documentos se releen iguales, con el mismo PDF (sha256).
+- **Idempotencia:** repetir una clave vieja devuelve la respuesta original sin emitir; con otro cuerpo, 422.
+- **Correlativos:** siguen en último + 1 en cada serie.
+- **Notas de crédito:** el saldo cuenta las notas viejas y una factura acreditada completa rechaza otra nota.
+- **Anulaciones:** se puede anular una factura vieja; una ya anulada da `YA_ANULADO` y no cambia.
+- **Webhooks:** el webhook de 0.4.0 recibe los eventos nuevos y las 61 entregas se verifican con su secreto
+  original.
+- **Aislamiento:** un tenant no ve los documentos ni los webhooks del otro.
