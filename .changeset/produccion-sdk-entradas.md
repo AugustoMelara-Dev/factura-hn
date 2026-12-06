@@ -4,7 +4,7 @@
 "@factura-hn/pdf": patch
 ---
 
-Entradas validadas con errores que dicen qué hacer, y una sola conversión a lempiras para los documentos en dólares.
+Entradas validadas con errores que dicen qué hacer.
 
 - Una entrada con un tipo equivocado da un `ErrorValidacion` con código, sin consumir número, en lugar de un
   `TypeError` o de un documento deformado. Códigos nuevos: `PRECIOS_INCLUYEN_ISV_FORMATO`, `MONEDA`, `ENTRADA`,
@@ -24,7 +24,3 @@ Entradas validadas con errores que dicen qué hacer, y una sola conversión a le
 - `noUtilizadosDelAlmacen` con un identificador que no es `NNN-NNN-TT` da `IDENTIFICADOR` en lugar de `[]`.
 - Una nota de crédito no puede llevar importe exento o gravado al 0 % que el original no tenía
   (`NOTA_TASA_DISTINTA`), ni más que el original en esos grupos (`NOTA_SUPERA_ORIGINAL`).
-- Documentos en dólares: el libro de ventas, el equivalente en lempiras impreso, el tope de las notas de crédito y
-  los importes de una nota sobre un original en dólares usan la misma conversión (cada columna al tipo de cambio;
-  el total es la suma de las columnas). Cada fila del libro cuadra al centavo y una nota por el total deja el neto
-  en 0. El total en lempiras de una fila puede diferir en un centavo del de la versión anterior.
