@@ -27,8 +27,9 @@ cliente: [Servidor MCP](/ia/mcp/#empieza-en-3-pasos).
 
 ## Por HTTP
 
-`npx -y @factura-hn/mcp http` sirve el mismo servidor por Streamable HTTP, contra tu API, para clientes que se
-conectan por URL. Ver [Servidor MCP: por HTTP](/ia/mcp/#por-http).
+`npx -y @factura-hn/mcp http` sirve el mismo servidor por Streamable HTTP, contra tu API, en `/mcp` con la
+llave como Bearer. Para ChatGPT, que solo acepta una URL, se habilita la ruta con el token en la URL. Ver
+[Servidor MCP: por HTTP](/ia/mcp/#por-http).
 
 ## Las herramientas
 

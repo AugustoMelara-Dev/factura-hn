@@ -196,9 +196,11 @@ En PowerShell:
 $env:FHN_API_URL="http://127.0.0.1:8787"; $env:FHN_MCP_HOST="127.0.0.1"; npx -y @factura-hn/mcp http
 ```
 
-- La ruta es `/mcp`, con la cabecera `Authorization: Bearer fhn_…` (una llave de tu API). Sin ella, responde 401.
-  Para clientes que no mandan cabeceras, `/mcp/<token>` lleva la credencial en la URL (ver [ChatGPT](#chatgpt)).
-  Con `FHN_MCP_SOLO_URL=1`, el servidor acepta solo `/mcp/<token>`, sin Bearer.
+- La ruta es `/mcp`, con la cabecera `Authorization: Bearer <credencial>`: una llave de tu API (`fhn_…`) o un
+  token del MCP (`fhnmcp_…`, ver [Token de una caja](#token-de-una-caja)). Sin ella, responde 401.
+- La ruta con el token en la URL (`/mcp/<token>`) está apagada por defecto y responde 404. Es para clientes que no
+  mandan cabeceras, como [ChatGPT](#chatgpt): `FHN_MCP_URL_LEGADA=1` la habilita, solo para tokens de llaves de
+  caja. Con `FHN_MCP_SOLO_URL=1`, el servidor acepta solo esa ruta, sin Bearer.
 - Una llave de caja emite en su propia caja. `FHN_ESTABLECIMIENTO` y `FHN_PUNTO` solo aplican a llaves sin caja.
 - Por defecto escucha en todas las interfaces (`FHN_MCP_HOST=0.0.0.0`, para un contenedor). El puerto se cambia con
   `FHN_MCP_PUERTO`.
@@ -218,11 +220,13 @@ Variables de entorno del comando `http` (todas opcionales salvo `FHN_API_URL`):
 | `FHN_API_URL` | (obligatoria) | URL de tu API |
 | `FHN_MCP_PUERTO` (o `PORT`) | `8788` | Puerto donde escucha. Si están las dos, gana `FHN_MCP_PUERTO` |
 | `FHN_MCP_HOST` | `0.0.0.0` | Interfaz donde escucha. En tu equipo, `127.0.0.1` |
+| `FHN_MCP_URL_LEGADA` | — | `1`: acepta también `/mcp/<token>` (solo tokens de llaves de caja) |
 | `FHN_MCP_SOLO_URL` | — | `1`: acepta solo `/mcp/<token>`, sin Bearer |
 | `FHN_ESTABLECIMIENTO` / `FHN_PUNTO` | `000` / `001` | Dónde emite una llave sin caja (admin) |
 | `FHN_MCP_ORIGENES` | `https://claude.ai,https://claude.com,https://chatgpt.com,https://chat.openai.com` | Orígenes aceptados cuando la solicitud trae `Origin`, separados por comas, sin ruta ni `*`. Sin `Origin` (un cliente de escritorio, curl), se acepta |
 | `FHN_PROXIES_DE_CONFIANZA` | `0` | Como en la API: el número de proxies delante, o sus direcciones separadas por comas |
-| `FHN_IP_CLIENTE_CABECERA` | — | Cabecera con la dirección del cliente que pone tu proxy (p. ej. `X-Real-IP`) |
+| `FHN_IP_CLIENTE_CABECERA` | — | Cabecera con la dirección del cliente que pone tu proxy (p. ej. `X-Real-IP`). Solo se cree si la conexión viene de una red de `FHN_IP_CLIENTE_REDES` |
+| `FHN_IP_CLIENTE_REDES` | — | Redes de tu proxy (IP o CIDR, separadas por comas) |
 | `FHN_MCP_MAX_SESIONES` | `100` | Sesiones abiertas a la vez en el proceso |
 | `FHN_MCP_SESIONES_POR_LLAVE` | `3` | Sesiones a la vez por llave; al abrir otra se cierra la más vieja |
 | `FHN_MCP_SESIONES_POR_TENANT` | `3` | Sesiones a la vez por tenant |
@@ -236,23 +240,37 @@ Variables de entorno del comando `http` (todas opcionales salvo `FHN_API_URL`):
 | `FHN_MCP_MAX_BYTES_EVENTOS_SESION` | `1048576` | Bytes de eventos guardados por sesión, para reconectar |
 | `FHN_MCP_MAX_BYTES_EVENTOS` | `67108864` | Bytes de eventos guardados en todo el proceso |
 
+### Token de una caja
+
+La consola del operador crea un token del MCP para una caja:
+
+```bash
+docker compose exec api factura-hn-api llave crear local --rol caja --caja 000-001 --mcp
+```
+
+Imprime el token `fhnmcp_…`, cómo usarlo como Bearer y la URL `https://<tu-servidor>/mcp/<token>`. Trata el token
+y esa URL como una contraseña: quien los tenga emite en esa caja (no anula ni administra). Se revoca como cualquier
+llave (`DELETE /v1/llaves/{prefijo}`). Con `--rol caja`, el asistente emite y consulta, pero no anula ni registra
+CAI. `--mcp` rechaza `--rol admin`.
+
+### Claude Code
+
+Claude Code manda cabeceras: usa `/mcp` con el token como Bearer.
+
+```bash
+claude mcp add --transport http factura-hn https://<tu-servidor>/mcp --header "Authorization: Bearer fhnmcp_…"
+```
+
 ### ChatGPT
 
 ChatGPT agrega un servidor MCP solo por su URL, sin cabeceras. Para usarlo con tu propia API:
 
-1. Levanta la [API](/referencia/api/) y, a su lado, `FHN_API_URL=<url de tu API> npx -y @factura-hn/mcp http`.
-2. Publica el MCP con HTTPS (un proxy inverso o un túnel hacia el puerto 8788).
-3. Crea el token con la consola del operador:
-
-   ```bash
-   docker compose exec api factura-hn-api llave crear local --rol caja --caja 000-001 --mcp
-   ```
-
-   Imprime el token `fhnmcp_…` y la URL `https://<tu-servidor>/mcp/<token>`. Trata esa URL como una contraseña: quien la tenga emite en
-   esa caja (no anula ni administra). Se revoca como cualquier llave (`DELETE /v1/llaves/{prefijo}`).
-4. En ChatGPT, agrega un conector MCP con esa URL y sin autenticación.
-
-Con `--rol caja`, el asistente emite y consulta, pero no anula ni registra CAI.
+1. Levanta la [API](/referencia/api/) y, a su lado, el MCP con la ruta de la URL habilitada:
+   `FHN_API_URL=<url de tu API> FHN_MCP_URL_LEGADA=1 npx -y @factura-hn/mcp http`.
+2. Publica el MCP con HTTPS (un proxy inverso o un túnel hacia el puerto 8788). La URL completa da acceso:
+   configura el proxy para que no guarde la ruta en sus registros.
+3. Crea el [token de una caja](#token-de-una-caja).
+4. En ChatGPT, agrega un conector MCP con la URL `https://<tu-servidor>/mcp/<token>` y sin autenticación.
 
 ## Versión fija
 

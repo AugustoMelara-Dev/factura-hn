@@ -255,7 +255,7 @@ conBase('fuzzing de la API', () => {
   const codigos = new Map<string, number>();
 
   beforeAll(async () => {
-    const t = await tenantListo({ limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteIntentos: { porSegundo: 100_000, rafaga: 100_000 } }, { cajas: ['001', '002'], rangoFinal: 99_999 });
+    const t = await tenantListo({ limiteSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteTenantSolicitudes: { porSegundo: 100_000, rafaga: 100_000 }, limiteIntentos: { porSegundo: 100_000, rafaga: 100_000 } }, { cajas: ['001', '002'], rangoFinal: 99_999 });
     app = t.app;
     const caja = await crearCaja(t.admin, '001');
     llaves = { admin: t.llaveAdmin, caja, otraCaja: await crearCaja(t.admin, '002'), ninguna: null, basura: 'fhn_live_abcdefgh_0123456789abcdef0123456789abcdef' };

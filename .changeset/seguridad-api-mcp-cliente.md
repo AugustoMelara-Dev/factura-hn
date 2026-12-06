@@ -44,8 +44,10 @@ redirecciones. Tipos nuevos de la paginación (`limite`, `cursor`) de llaves, we
 
 **Cambios incompatibles del MCP:**
 
-- **Token en la URL:** por HTTP, la ruta con el token en la URL (`/mcp/<token>`) ya no abre sesión por defecto.
-  `FHN_MCP_URL_LEGADA=1` la habilita, solo para tokens de llaves de caja.
+- **Token en la URL:** por HTTP, la ruta con el token en la URL (`/mcp/<token>`) ya no abre sesión por defecto:
+  responde 404. Antes estaba siempre activa. `FHN_MCP_URL_LEGADA=1` la habilita, solo para tokens de llaves de caja.
+  Para migrar sin habilitarla, conecta a `/mcp` y manda el último segmento de la URL como
+  `Authorization: Bearer <token>`. ChatGPT, que solo acepta una URL, necesita `FHN_MCP_URL_LEGADA=1`.
 - **Confirmación al emitir:** emitir una factura o una nota de crédito real pide confirmación al usuario
   (elicitación). En un cliente que no la ofrece, se niega salvo con `FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION=1`.
   Una llamada cancelada mientras espera la confirmación no escribe.
