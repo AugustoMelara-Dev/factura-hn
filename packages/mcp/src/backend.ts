@@ -14,7 +14,6 @@ import {
   fechaHonduras,
   libroVentas as libroVentasNucleo,
   identificadorDe,
-  renderizarTexto,
   registrarAutorizacion,
   validarAutorizacion,
   type AlmacenFiscal,
@@ -175,15 +174,13 @@ export async function registrarCAIEnAlmacen(
   opciones: { reloj?: () => Date; actor?: string; operador?: string } = {},
 ): Promise<ResultadoRegistroCAI> {
   exigirCAIReal(a);
-  try {
+  return traduciendo(async () => {
     if (caisDeBase(db).ficticios.length) {
       throw errorDe('BASE_DEMO', 'Esta base es de demostración (tiene el CAI ficticio): no recibe CAI reales.', 'cai');
     }
     const autorizacion = await registrarAutorizacion(almacen, a, opciones);
     return { autorizacion, advertencias: advertenciasDe(autorizacion) };
-  } catch (e) {
-    throw traducir(e);
-  }
+  });
 }
 
 /**
@@ -341,13 +338,9 @@ export class BackendLocal implements Backend {
   }
   async anular(numero: string, motivo: string, opciones: { operador?: string; signal?: AbortSignal } = {}) {
     opciones.signal?.throwIfAborted();
-    try {
-      return await anular(numero, {
-        almacen: this.almacenCancelable(opciones.signal), motivo, reloj: this.o.reloj, actor: this.o.actor ?? 'mcp', operador: opciones.operador ?? this.o.operador,
-      });
-    } catch (e) {
-      throw traducir(e);
-    }
+    return traduciendo(() => anular(numero, {
+      almacen: this.almacenCancelable(opciones.signal), motivo, reloj: this.o.reloj, actor: this.o.actor ?? 'mcp', operador: opciones.operador ?? this.o.operador,
+    }));
   }
   async estadoCAI(): Promise<EstadoCAI[]> {
     const hoy = fechaHonduras((this.o.reloj ?? (() => new Date()))());
@@ -400,16 +393,14 @@ export class BackendApi implements Backend {
 
   async emitir(entrada: EntradaSinEmisor, idempotencyKey: string, opciones: OpcionesEmision = {}): Promise<ResultadoEmision> {
     exigirSoloPrueba(this.emisionDePrueba(), opciones.soloPrueba);
-    try {
+    return traduciendo(async () => {
       const extra = {
         ...(opciones.operador !== undefined ? { operador: opciones.operador } : {}),
         ...(opciones.imprimirOperador ? { imprimirOperador: true } : {}),
       };
       const { documento, repetida } = await this.cliente(opciones.signal).emitir({ ...this.punto, ...extra, documento: entrada as never }, { idempotencyKey });
       return { documento: documento as unknown as DocumentoFiscal, repetido: repetida };
-    } catch (e) {
-      throw traducir(e);
-    }
+    });
   }
   async consultar(numero: string, signal?: AbortSignal) {
     try {
@@ -420,27 +411,17 @@ export class BackendApi implements Backend {
     }
   }
   async anular(numero: string, motivo: string, opciones: { operador?: string; signal?: AbortSignal } = {}) {
-    try {
-      return (await this.cliente(opciones.signal).anular(numero, motivo, { operador: opciones.operador })) as unknown as DocumentoFiscal;
-    } catch (e) {
-      throw traducir(e);
-    }
+    return traduciendo(async () => (await this.cliente(opciones.signal).anular(numero, motivo, { operador: opciones.operador })) as unknown as DocumentoFiscal);
   }
   async registrarCAI(a: AutorizacionCAI, signal?: AbortSignal): Promise<ResultadoRegistroCAI> {
     exigirCAIReal(a);
-    try {
+    return traduciendo(async () => {
       const autorizacion = (await this.cliente(signal).registrarAutorizacion(a as never)) as unknown as AutorizacionCAI;
       return { autorizacion, advertencias: advertenciasDe(autorizacion) };
-    } catch (e) {
-      throw traducir(e);
-    }
+    });
   }
   async estadoCAI() {
-    try {
-      return await this.estadoCAISinTraducir();
-    } catch (e) {
-      throw traducir(e);
-    }
+    return traduciendo(() => this.estadoCAISinTraducir());
   }
   private async estadoCAISinTraducir(): Promise<EstadoCAI[]> {
     const auts = await this.c.autorizaciones();
@@ -457,11 +438,16 @@ export class BackendApi implements Backend {
     );
   }
   async libroVentas(desde: string, hasta: string) {
-    try {
-      return await this.c.libroVentas(desde, hasta);
-    } catch (e) {
-      throw traducir(e);
-    }
+    return traduciendo(() => this.c.libroVentas(desde, hasta));
+  }
+}
+
+/** Corre `fn` y, si falla, lanza su error traducido (ver `traducir`). */
+async function traduciendo<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    throw traducir(e);
   }
 }
 
@@ -475,5 +461,3 @@ function traducir(e: unknown): unknown {
   }
   return e;
 }
-
-export { renderizarTexto };

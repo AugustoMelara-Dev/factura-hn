@@ -1,0 +1,1 @@
+{"prueba":"correlativos: concurrencia y reinicios > SQLite: varias conexiones al mismo archivo, cierre y reapertura","casos":100000,"saltados":0,"semilla":20261205,"fallo":false}

@@ -32,10 +32,12 @@ const Texto = (max = 300) => z.string().max(max);
 /**
  * Sin caracteres de control (salvo tabulador y saltos de línea), como TEXTO_CARACTER_NO_PERMITIDO del núcleo. Para
  * los textos que van directo a la base sin pasar por el núcleo (nombre de la llave, URL del webhook): Postgres no
- * guarda U+0000. Los del documento y el emisor los revisa el núcleo, con su código propio (422).
+ * guarda U+0000 ni una mitad suelta de un par sustituto UTF-16 en jsonb (la bitácora). Un par completo (un emoji)
+ * sí se acepta. Los del documento y el emisor los revisa el núcleo, con su código propio (422).
  */
-const SIN_CONTROL = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]*$/;
-const MENSAJE_SIN_CONTROL = 'No puede tener caracteres de control (de ellos solo se permiten el tabulador y los saltos de línea).';
+const SIN_CONTROL = /^(?:[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]|[\ud800-\udbff][\udc00-\udfff])*$/;
+const MENSAJE_SIN_CONTROL =
+  'No puede tener caracteres de control (de ellos solo se permiten el tabulador y los saltos de línea) ni mitades sueltas de un par sustituto UTF-16.';
 
 const Solucion = z.string().optional().openapi({ description: 'Qué hacer para resolverlo, si se conoce.' });
 const Documentacion = z.string().optional().openapi({
@@ -50,8 +52,6 @@ const Documentacion = z.string().optional().openapi({
 export const Problema = z
   .object({ codigo: z.string(), mensaje: z.string(), campo: z.string().optional(), solucion: Solucion, documentacion: Documentacion })
   .openapi('Problema');
-/** Alias de `Problema`, de cuando el esquema base no declaraba la guía. */
-export const ProblemaConGuia = Problema;
 
 export const ErrorRespuesta = z
   .object({
@@ -68,7 +68,7 @@ export const ErrorRespuesta = z
         example: '0b6f9c3e-6a1d-4f7e-9a51-2f3c8d7e1a42',
       }),
     }),
-    errores: z.array(ProblemaConGuia).optional().openapi({ description: 'En 400 y 422: la lista completa, cada uno con su código y campo.' }),
+    errores: z.array(Problema).optional().openapi({ description: 'En 400 y 422: la lista completa, cada uno con su código y campo.' }),
     advertencias: z.array(Problema).optional(),
   })
   .openapi('Error');
@@ -261,7 +261,6 @@ export const pagina = <T extends z.ZodTypeAny>(nombre: string, elemento: T) =>
   });
 
 export const RespuestaEmisor = z.object({ emisor: EmisorGuardado }).openapi('RespuestaEmisor');
-export const RespuestaAutorizacion = z.object({ autorizacion: Autorizacion }).openapi('RespuestaAutorizacion');
 /** Al registrar: la autorización y sus avisos (p. ej. `AVISO_VIGENCIA_MAYOR_1_ANIO`, Art. 62). No impiden el registro. */
 export const RespuestaAutorizacionNueva = z
   .object({ autorizacion: Autorizacion, advertencias: z.array(Problema) })
@@ -389,7 +388,7 @@ export const Sesion = z
     documentosDelMes: z.number().int().nullable().openapi({ description: 'Documentos emitidos este mes por todo el tenant. Solo para llaves admin; null para una llave de caja.' }),
     limiteMensual: z.number().int().nullable(),
     puedeEmitir: z.boolean().openapi({ description: 'Con esta llave ya se puede emitir una factura (tipo 01).' }),
-    pendientes: z.array(ProblemaConGuia).openapi({ description: 'Lo que falta para emitir una factura, con su solución.' }),
+    pendientes: z.array(Problema).openapi({ description: 'Lo que falta para emitir una factura, con su solución.' }),
   })
   .openapi('Sesion');
 export const RespuestaSesion = z.object({ sesion: Sesion }).openapi('RespuestaSesion');

@@ -1,7 +1,8 @@
 /**
  * La API para la medición de carga, en su propio proceso (el generador no comparte el bucle de eventos con
  * ella). Es lo mismo que `src/servidor.ts` (pool, app, despacho de webhooks cada 5 s) con dos diferencias:
- * - el límite por llave (20 solicitudes por segundo) se levanta: se mide la emisión, no el limitador;
+ * - los límites por llave (20 solicitudes por segundo) y por tenant (200) se levantan: se mide la emisión, no el
+ *   limitador;
  * - migra con la misma conexión (DATABASE_URL, el dueño de las tablas). Cada transacción corre igual con
  *   `SET LOCAL ROLE fhn_app`, sujeta a RLS, como en producción.
  * Imprime `LISTO <puerto>` cuando escucha.
@@ -26,6 +27,7 @@ const app = crearApp({
   rol,
   cofre,
   limiteSolicitudes: { porSegundo: 1_000_000, rafaga: 1_000_000 },
+  limiteTenantSolicitudes: { porSegundo: 1_000_000, rafaga: 1_000_000 },
   registrar: (m, e) => console.error(m, e instanceof Error ? e.message : (e ?? '')),
 });
 const servidor = serve({ fetch: app.fetch, port: Number(process.env.PUERTO ?? 0), hostname: '127.0.0.1' }, (info) => {

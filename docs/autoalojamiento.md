@@ -152,6 +152,41 @@ restáuralo en el proyecto del negocio antes de emitir. El volumen nuevo empieza
 de Compose no cambia el método de autenticación de un volumen ya inicializado. Verifica el rol, la clave del
 cofre y el último correlativo en la instalación restaurada antes de mover las cajas.
 
+### Esquemas fiscales v7 (PostgreSQL) y v4 (SQLite)
+
+Esta versión sube el esquema de las tablas `fhn_*` de PostgreSQL a v7 y el de SQLite a v4 (0.4.0 usa v4 y v2).
+La actualización desde 0.4.0 se probó con los paquetes publicados y una base con datos; la prueba está en
+`verificacion/actualizacion/`.
+
+1. **Haz un respaldo antes**, con la API y las cajas detenidas. En Compose, el `pg_dump` de [Respaldos](#respaldos).
+   Con SQLite, copia el archivo de la base con la aplicación cerrada (con sus archivos `-wal` y `-shm`, si existen)
+   o usa `sqlite3 caja.db ".backup respaldo.db"`. La migración no se deshace: para volver a la versión anterior,
+   restaura ese respaldo.
+2. **La migración corre sola.**
+   - La API la aplica al arrancar, o en la tarea `operador`.
+   - Con el SDK y PostgreSQL, la aplica `await almacen.migrar()` al iniciar la aplicación, como hasta ahora.
+   - En SQLite, la aplica `new AlmacenSQLite(db)` al abrir la base.
+
+   No cambia ni borra ningún documento: números, estados, notas y bitácora se releen iguales, y los correlativos
+   siguen donde quedaron.
+   La API, además, sube su propio esquema (tablas `api_*`) de v10 a v14: solo agrega columnas y tablas. Los
+   webhooks, sus secretos, las llaves y las claves de idempotencia siguen funcionando.
+3. **Sin ventas mientras migra.** En PostgreSQL, una restricción nueva revisa cada documento existente y la columna
+   nueva se calcula para cada uno: `ALTER TABLE` reescribe `fhn_documentos` y la bloquea mientras dura. Con muchos
+   documentos, hazlo en una ventana sin ventas.
+4. **Comprueba** que `SELECT clave FROM fhn_migraciones` incluye `esquema-v7` (y `rls-<rol>-v7` si usas RLS; con la
+   API, también `api-v14-<rol>`).
+
+**Si lees `fhn_documentos` con `SELECT *`.** La tabla tiene una columna más al final, `referencia`: el número del
+documento que modifica una nota (el mismo valor que `datos->'referencia'->>'numero'`; vacía en las facturas). Es
+una columna generada, de solo lectura.
+- Un reporte que lee las columnas por nombre no cambia.
+- Uno que las lee por posición, o que espera un número fijo de columnas, verá una de más.
+- `INSERT INTO otra_tabla SELECT * FROM fhn_documentos` hacia una copia con las columnas viejas falla.
+- Una vista creada antes con `SELECT *` conserva las columnas que tenía.
+
+Nombra las columnas que necesitas. `pg_dump` no guarda la columna: PostgreSQL la vuelve a calcular al restaurar.
+
 **Secretos de webhook en claro.** Una instalación local anterior guardaba los secretos con el prefijo `plano:`
 porque no tenía clave de cifrado. La tarea `operador` los recifra con el dueño de las tablas y `FHN_CLAVE_CIFRADO`
 antes de arrancar la API. Fuera de Compose puedes hacer lo mismo con la consola (`factura-hn-api migrar`)

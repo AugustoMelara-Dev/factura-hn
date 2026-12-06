@@ -187,6 +187,9 @@ importers:
       vitest:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.27.7)(tsx@4.23.15)(yaml@2.9.1))
+      z3-solver:
+        specifier: ^5.4.1
+        version: 5.4.1
 
   colecciones:
     devDependencies:
@@ -326,6 +329,9 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       openapi-typescript:
         specifier: 7.13.0
         version: 7.13.0(typescript@5.9.3)
@@ -372,6 +378,9 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -394,6 +403,9 @@ importers:
       factura-hn:
         specifier: workspace:*
         version: link:../core
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -403,6 +415,9 @@ importers:
       factura-hn:
         specifier: workspace:*
         version: link:../core
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
 
   web:
     devDependencies:
@@ -3178,6 +3193,9 @@ packages:
     peerDependenciesMeta:
       '@astrojs/markdown-remark':
         optional: true
+
+  async-mutex@0.3.2:
+    resolution: {integrity: sha512-HuTK7E7MT7jZEh1P9GtRW9+aTWiDWWi9InbZ5hjxrnRa39KS4BW04+xLBhYNS2aXhHUIKZSw3gj4Pn1pj+qGAA==}
 
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
@@ -6310,6 +6328,10 @@ packages:
   yup@0.32.11:
     resolution: {integrity: sha512-Z2Fe1bn+eLstG8DRR6FTavGD+MeAwyfmouhHsIUgaADz8jvFKbO/fXc2trJKZg+5EBjh4gGm3iU/t3onKlXHIg==}
     engines: {node: '>=10'}
+
+  z3-solver@5.4.1:
+    resolution: {integrity: sha512-HyRpufMZ1NuaYfnxzc34qw9tLzwoUipv8ySfRewnCwXaKVuT5LHs313+edFfaWs0MLmk1v9yg4V44QqtdFLtDg==}
+    engines: {node: '>=16'}
 
   zod-to-json-schema@3.25.2:
     resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}
@@ -9475,6 +9497,10 @@ snapshots:
       - tsx
       - uploadthing
       - yaml
+
+  async-mutex@0.3.2:
+    dependencies:
+      tslib: 2.9.1
 
   asynckit@0.4.0: {}
 
@@ -13111,6 +13137,10 @@ snapshots:
       nanoclone: 0.2.1
       property-expr: 2.0.6
       toposort: 2.0.2
+
+  z3-solver@5.4.1:
+    dependencies:
+      async-mutex: 0.3.2
 
   zod-to-json-schema@3.25.2(zod@4.6.7):
     dependencies:

@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { esDocumentoDePrueba, renderizarTexto, type AutorizacionCAI, type DocumentoFiscal, type Problema } from 'factura-hn';
 import { ErrorBackend, type Backend, type EntradaSinEmisor, type ResultadoEmision } from './backend';
 import { esCAIDemo, LEYENDA_PRUEBA } from './demo';
-import { conSolucion } from './soluciones';
+import { lineaProblema, problemasConSolucion } from './soluciones';
 import { transporteCancelable } from './transporte';
 import { versionPaquete } from './version';
 
@@ -99,11 +99,8 @@ const okConDatos = (texto: string, datos: Record<string, unknown>): CallToolResu
  */
 function fallo(e: unknown): CallToolResult {
   const error = e instanceof ErrorBackend ? e : new ErrorBackend('ERROR_INTERNO', 'Ocurrió un error interno. Verifica el estado de la operación antes de reintentar.');
-  const problemas = error.errores.length ? error.errores : [{ codigo: error.codigo, mensaje: error.message }];
-  const errores = problemas.map(conSolucion);
-  const lista = errores
-    .map((p) => `- [${p.codigo}] ${p.mensaje}${p.campo ? ` (${p.campo})` : ''}\n  Qué hacer: ${p.solucion}\n  Guía: ${p.guia}`)
-    .join('\n');
+  const errores = problemasConSolucion(error);
+  const lista = errores.map(lineaProblema).join('\n');
   return {
     ...okConDatos(
       `No se pudo completar. Muestra estos mensajes al usuario sin reinterpretarlos:\n${comoDatos(lista, 'Mensajes de la herramienta')}`,

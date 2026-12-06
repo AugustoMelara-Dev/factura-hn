@@ -7,7 +7,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { anular, buscarDocumento, emitir, registrarAutorizacion, type AlmacenFiscal } from 'factura-hn';
 import { DATOS_CONTRATO as D, ejecutarContratoAlmacen } from 'factura-hn/pruebas';
-import { AlmacenPostgres, esTransaccionPostgres } from '../src';
+import { AlmacenPostgres, esTransaccionPostgres, VERSION_ESQUEMA_POSTGRES } from '../src';
 
 const URL_PG = process.env.FHN_PG_URL;
 const conPostgres = URL_PG ? describe : describe.skip;
@@ -313,7 +313,7 @@ conPostgres('Postgres', () => {
       } else {
         await almacen.migrar();
         await almacen.migrar();
-        expect((await propio.query("SELECT 1 FROM fhn_migraciones WHERE clave = 'esquema-v5'")).rowCount).toBe(1);
+        expect((await propio.query("SELECT 1 FROM fhn_migraciones WHERE clave = $1", [`esquema-v${VERSION_ESQUEMA_POSTGRES}`])).rowCount).toBe(1);
       }
       // La política sigue activa; con el tenant fijado se pueden comparar incluso los bytes del JSON.
       const filas = await new AlmacenPostgres(propio, { tenant }).transaccion(tx => {
@@ -380,7 +380,7 @@ conPostgres('Postgres', () => {
         return {
           query: async (texto: string, params?: unknown[]) => {
             const r = await c.query(texto, params);
-            if (/^SELECT set_config/.test(texto)) {
+            if (texto.includes("set_config('factura_hn.tenant'")) {
               vistos.push((await c.query("SELECT current_setting('factura_hn.tenant') AS t")).rows[0].t);
             }
             return r;

@@ -157,7 +157,7 @@ export function identificadorDeNumero(numero: string): string {
  * como modelo de la implementación más corta del contrato. Se pierde al reiniciar el proceso.
  */
 export class AlmacenFiscalMemoria implements AlmacenFiscal {
-  private estado = {
+  private readonly estado = {
     series: new Map<string, EstadoSerie>(),
     autorizaciones: [] as AutorizacionCAI[],
     documentos: new Map<string, DocumentoFiscal>(),
@@ -167,16 +167,13 @@ export class AlmacenFiscalMemoria implements AlmacenFiscal {
 
   async transaccion<T>(fn: (tx: TransaccionFiscal) => Promise<T>): Promise<T> {
     const ejecutar = async () => {
-      const respaldo = {
-        series: new Map([...this.estado.series].map(([k, v]) => [k, { ...v }])),
-        autorizaciones: [...this.estado.autorizaciones],
-        documentos: new Map(this.estado.documentos),
-        eventos: [...this.estado.eventos],
-      };
+      // Cada cambio deja cómo deshacerlo y al revertir se deshace en orden inverso: el costo es el de lo que cambió,
+      // no el del almacén entero. Las transacciones van en fila, así que nadie más cambió el estado entre medio.
+      const deshacer: Array<() => void> = [];
       try {
-        return await fn(this.tx());
+        return await fn(this.tx(deshacer));
       } catch (e) {
-        this.estado = respaldo;
+        for (let i = deshacer.length - 1; i >= 0; i--) deshacer[i]!();
         throw e;
       }
     };
@@ -185,11 +182,21 @@ export class AlmacenFiscalMemoria implements AlmacenFiscal {
     return resultado;
   }
 
-  private tx(): TransaccionFiscal {
+  private tx(deshacer: Array<() => void>): TransaccionFiscal {
     const s = () => this.estado;
+    const fijar = <K, V>(mapa: Map<K, V>, clave: K, valor: V) => {
+      const habia = mapa.has(clave);
+      const antes = mapa.get(clave) as V;
+      deshacer.push(() => (habia ? mapa.set(clave, antes) : mapa.delete(clave)));
+      mapa.set(clave, valor);
+    };
+    const agregar = <V>(lista: V[], valor: V) => {
+      deshacer.push(() => lista.pop());
+      lista.push(valor);
+    };
     return {
       async bloquearSerie(id) {
-        if (!s().series.has(id)) s().series.set(id, { ultimo: null, ultimaFecha: null });
+        if (!s().series.has(id)) fijar(s().series, id, { ultimo: null, ultimaFecha: null });
         return { ...s().series.get(id)! };
       },
       async autorizaciones(id) {
@@ -199,22 +206,22 @@ export class AlmacenFiscalMemoria implements AlmacenFiscal {
           .map((a) => ({ ...a }));
       },
       async guardarAutorizacion(aut) {
-        s().autorizaciones.push({ ...aut });
+        agregar(s().autorizaciones, { ...aut });
       },
       async guardarDocumento(doc) {
         if (s().documentos.has(doc.numero)) throw new Error(`Ya existe el documento ${doc.numero}`);
-        s().documentos.set(doc.numero, structuredClone(doc));
-        s().series.set(identificadorDeNumero(doc.numero), { ultimo: doc.correlativo, ultimaFecha: doc.fechaEmision });
+        fijar(s().documentos, doc.numero, structuredClone(doc));
+        fijar(s().series, identificadorDeNumero(doc.numero), { ultimo: doc.correlativo, ultimaFecha: doc.fechaEmision });
       },
       async guardarAnulacion(doc) {
         if (!s().documentos.has(doc.numero)) throw new Error(`No existe el documento ${doc.numero}`);
-        s().documentos.set(doc.numero, structuredClone(doc));
+        fijar(s().documentos, doc.numero, structuredClone(doc));
         const id = identificadorDeNumero(doc.numero);
         const fechas = [...s().documentos.values()]
           .filter((d) => identificadorDeNumero(d.numero) === id && d.estado === 'EMITIDO')
           .map((d) => d.fechaEmision)
           .sort();
-        s().series.set(id, { ultimo: s().series.get(id)?.ultimo ?? doc.correlativo, ultimaFecha: fechas[fechas.length - 1] ?? null });
+        fijar(s().series, id, { ultimo: s().series.get(id)?.ultimo ?? doc.correlativo, ultimaFecha: fechas[fechas.length - 1] ?? null });
       },
       async buscarDocumento(numero) {
         const d = s().documentos.get(numero);
@@ -229,7 +236,7 @@ export class AlmacenFiscalMemoria implements AlmacenFiscal {
           .map((d) => structuredClone(d));
       },
       async registrarEvento(evento) {
-        s().eventos.push(structuredClone(evento));
+        agregar(s().eventos, structuredClone(evento));
       },
       async eventos(filtro = {}) {
         return s().eventos

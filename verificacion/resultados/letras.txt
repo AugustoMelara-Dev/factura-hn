@@ -1,0 +1,20 @@
+# Conversión a letras (letras.ts): analizador independiente
+Fecha: 2026-12-03T22:24:02.794Z
+
+Autocomprobación: el analizador rechaza 15 textos mal formados (UNO, UN MIL, CIENTO solo, falta de DE, etc.).
+Exhaustivo: enteros 0…999 999 → 1000000 casos.
+Combinaciones de bloques difíciles (billones × millones × miles × unidades): 29624 casos.
+Total: 1270325 casos en 18.3 s; 0 con error.
+Ejemplos:
+  0 → CERO LEMPIRAS CON 00/100
+  100 → UN LEMPIRA CON 00/100
+  2100 → VEINTIÚN LEMPIRAS CON 00/100
+  100000 → MIL LEMPIRAS CON 00/100
+  100100 → MIL UN LEMPIRAS CON 00/100
+  2100000 → VEINTIÚN MIL LEMPIRAS CON 00/100
+  100000000 → UN MILLÓN DE LEMPIRAS CON 00/100
+  200100000000 → DOS MIL UN MILLONES DE LEMPIRAS CON 00/100
+  100000000000000 → UN BILLÓN DE LEMPIRAS CON 00/100
+  999999999999999 → NUEVE BILLONES NOVECIENTOS NOVENTA Y NUEVE MIL NOVECIENTOS NOVENTA Y NUEVE MILLONES NOVECIENTOS NOVENTA Y NUEVE MIL NOVECIENTOS NOVENTA Y NUEVE LEMPIRAS CON 99/100
+
+RESULTADO: todo conforme a lo esperado.

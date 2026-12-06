@@ -1,0 +1,58 @@
+# z3: cálculo de totales e ISV (calculo.ts)
+Fecha: 2026-12-03T22:22:55.303Z
+
+## Precio con ISV incluido: terminación del ciclo `while` de baseDesdePrecioConISV
+[DEMOSTRADO] P2.0-ISV15 al 15 % el ciclo termina en a lo sumo 2 vuelta(s) para todo 0 ≤ T ≤ 10^15 − 1 (z3: unsat en 41 ms)
+[CONTRAEJEMPLO] P2.0-ISV15-cota al 15 % hay totales que necesitan exactamente 2 vuelta(s) (la cota es justa) (z3: sat en 28 ms): T=11 | código real: baseDesdePrecioConISV(11n, 15) = { base: 9, isv: 1, ajuste: 1 }
+[DEMOSTRADO] P2.0-ISV18 al 18 % el ciclo termina en a lo sumo 2 vuelta(s) para todo 0 ≤ T ≤ 10^15 − 1 (z3: unsat en 43 ms)
+[CONTRAEJEMPLO] P2.0-ISV18-cota al 18 % hay totales que necesitan exactamente 2 vuelta(s) (la cota es justa) (z3: sat en 21 ms): T=29 | código real: baseDesdePrecioConISV(29n, 18) = { base: 24, isv: 4, ajuste: 1 }
+Con 2 vueltas desenrolladas el modelo es exactamente el ciclo del código en todo el rango.
+
+## Propiedad 2: redondeo del ISV (Ley del ISV, Art. 9)
+Regla que implementa impuestoArt9: ISV = base × tasa / 100 redondeado a centavos; una fracción < 0.005 baja,
+una fracción ≥ 0.005 sube. En centésimos de centavo: con e = base × tasa (ISV exacto × 100),
+ISV = ⌊e / 100⌋ si e mod 100 < 50, y ⌊e / 100⌋ + 1 si e mod 100 ≥ 50.
+[DEMOSTRADO] P2.1a-ISV15 ISV 15 %: nunca cobra más que el exacto + ½ centavo (100·ISV ≤ base·tasa + 50) (z3: unsat en 27 ms)
+[DEMOSTRADO] P2.1b-ISV15 ISV 15 %: nunca cobra ½ centavo o más por debajo del exacto (100·ISV > base·tasa − 50) (z3: unsat en 23 ms)
+[DEMOSTRADO] P2.1c-ISV15 ISV 15 %: es exactamente la regla del Art. 9 (fracción < 0.005 baja, ≥ 0.005 sube) (z3: unsat en 429 ms)
+[DEMOSTRADO] P2.1a-ISV18 ISV 18 %: nunca cobra más que el exacto + ½ centavo (100·ISV ≤ base·tasa + 50) (z3: unsat en 10 ms)
+[DEMOSTRADO] P2.1b-ISV18 ISV 18 %: nunca cobra ½ centavo o más por debajo del exacto (100·ISV > base·tasa − 50) (z3: unsat en 25 ms)
+[DEMOSTRADO] P2.1c-ISV18 ISV 18 %: es exactamente la regla del Art. 9 (fracción < 0.005 baja, ≥ 0.005 sube) (z3: unsat en 52 ms)
+[CONTRAEJEMPLO] P2.1-M1 mutante «ISV con techo» contra P2.1a (debe cobrar de más en algún caso) (z3: sat en 12 ms): base=3, isv_mutante=1 | código real: impuestoArt9(3n, 15) = 0n
+
+## Propiedad 2 (cont.): precio con ISV incluido, baseDesdePrecioConISV(T, tasa)
+Lo que promete su comentario: ISV impreso = impuestoArt9(base); base + ISV ≤ T (se cobra de menos, nunca de
+más); el ajuste (T − base − ISV) nunca pasa de 1 centavo por tasa; f(b) = b + ISV(b) crece de 1 en 1 o de 2 en 2.
+[DEMOSTRADO] P2.2a-ISV15 15 %: base ≥ 0, ISV = impuestoArt9(base) y base + ISV ≤ T (nunca cobra más que el precio) (z3: unsat en 87 ms)
+[DEMOSTRADO] P2.2b-ISV15 15 %: el ajuste por redondeo es 0 o 1 centavo (z3: unsat en 88 ms)
+[DEMOSTRADO] P2.2c-ISV15 15 %: la base es la mayor posible (base + 1 + ISV(base + 1) > T) (z3: unsat en 35 ms)
+[DEMOSTRADO] P2.2d-ISV15 15 %: si existe una base exacta x con x + ISV(x) = T, el ajuste es 0 (el precio se respeta) (z3: unsat en 7729 ms)
+[DEMOSTRADO] P2.2e-ISV15 15 %: f(b) = b + ISV(b) crece de 1 en 1 o de 2 en 2 (0 ≤ b ≤ 10^15 − 1) (z3: unsat en 25 ms)
+[DEMOSTRADO] P2.2a-ISV18 18 %: base ≥ 0, ISV = impuestoArt9(base) y base + ISV ≤ T (nunca cobra más que el precio) (z3: unsat en 87 ms)
+[DEMOSTRADO] P2.2b-ISV18 18 %: el ajuste por redondeo es 0 o 1 centavo (z3: unsat en 88 ms)
+[DEMOSTRADO] P2.2c-ISV18 18 %: la base es la mayor posible (base + 1 + ISV(base + 1) > T) (z3: unsat en 27 ms)
+[DEMOSTRADO] P2.2d-ISV18 18 %: si existe una base exacta x con x + ISV(x) = T, el ajuste es 0 (el precio se respeta) (z3: unsat en 3488 ms)
+[DEMOSTRADO] P2.2e-ISV18 18 %: f(b) = b + ISV(b) crece de 1 en 1 o de 2 en 2 (0 ≤ b ≤ 10^15 − 1) (z3: unsat en 31 ms)
+[DEMOSTRADO] P2.3-ISV15 15 %: el ajuste tiene período 23 (ajuste(T + 23) = ajuste(T) y base(T + 23) = base(T) + 20) (z3: unsat en 69 ms)
+  15 %: en un período (T = 1…23) el código real da 3 totales con ajuste: 3/23 = 13.04 % de los totales (el comentario dice ≈13 %).
+[DEMOSTRADO] P2.3-ISV18 18 %: el ajuste tiene período 59 (ajuste(T + 59) = ajuste(T) y base(T + 59) = base(T) + 50) (z3: unsat en 64 ms)
+  18 %: en un período (T = 1…59) el código real da 9 totales con ajuste: 9/59 = 15.25 % de los totales (el comentario dice ≈15 %).
+[CONTRAEJEMPLO] P2.2-M1 mutante «base = 100·T / 115 redondeada, sin ciclo» contra P2.2a (debe cobrar de más en algún caso) (z3: sat en 21 ms): T=11, base_mutante=10 | código real: baseDesdePrecioConISV(11n, 15) = { base: 9, isv: 1, ajuste: 1 }
+[CONTRAEJEMPLO] P2.2-M2 mutante «base = ⌊100·T / 115⌋, sin ciclo» contra P2.2c (debe quedarse corta en algún caso) (z3: sat en 15 ms): T=1, base_mutante=0 | código real: baseDesdePrecioConISV(1n, 15) = { base: 1, isv: 0, ajuste: 0 }
+
+## Propiedad 1: totales de calcularCentavos
+Entradas: importes netos por grupo de tasa G15, G18, G0 (GRAVADO0), GE (EXENTO), ≥ 0, que pasan el tope de
+validarLineas (total con ISV por grupo ≤ 10^15 − 1), y las opciones preciosIncluyenISV y exonerado (las 4 combinaciones).
+[DEMOSTRADO] P1.1 total = gravado15 + gravado18 + gravado0 + exento + exonerado + isv15 + isv18 (ajustePorRedondeo no forma parte del total) (z3: unsat en 3 ms)
+[DEMOSTRADO] P1.2 subtotal + isv15 + isv18 = total y baseCreditoFiscal = gravado15 + gravado18 (z3: unsat en 10 ms)
+[DEMOSTRADO] P1.3 precios sin ISV y sin exoneración: total = ΣG + impuestoArt9(G15, 15) + impuestoArt9(G18, 18) (z3: unsat en 9 ms)
+[DEMOSTRADO] P1.4 precios con ISV incluido y sin exoneración: total + ajustePorRedondeo = ΣG (suma de precios cobrados), ajuste de cada tasa ∈ {0, 1} (z3: unsat en 2060 ms)
+[DEMOSTRADO] P1.5 exonerado: sin ISV ni ajuste; total = ΣG (precios sin ISV) o total = base15 + base18 + G0 + GE ≤ ΣG (con ISV incluido) (z3: unsat en 27 ms)
+[DEMOSTRADO] P1.6 el tope de validarLineas cubre los 4 modos: 0 ≤ total ≤ 10^15 − 1 y todos los importes ≥ 0 (z3: unsat en 2870 ms)
+[DEMOSTRADO] P1.7 sin exoneración, el ISV impreso de cada tasa es impuestoArt9 del gravado impreso (tasa × base, Art. 9) (z3: unsat en 11 ms)
+
+[DEMOSTRADO] P1.8 línea: bruto está a ½ centavo o menos de cantidad × precio exacto, e importe = bruto − descuento ≥ 0 (z3: unsat en 28 ms)
+
+Fidelidad modelo z3 ↔ calcularCentavos real: 400 documentos, 0 distintos.
+
+RESULTADO: todo conforme a lo esperado.

@@ -1,0 +1,211 @@
+Modelo: Idempotencia.tla   Configuración: Idempotencia_mut_sin_releer.cfg
+Esperado: contraejemplo de SinError500
+Obtenido: viola SinError500   Estados generados: 21721   Estados distintos: 6954   Traza: 15 estados   Tiempo: 2.3 s
+
+--- Resumen de TLC ---
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 27 and seed -1011931580282147756 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 55424] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Error: Invariant SinError500 is violated.
+Error: The behavior up to this point is:
+21721 states generated, 6954 distinct states found, 1929 states left on queue.
+The depth of the complete state graph search is 17.
+Finished in 01s at (2026-12-03 16:25:40)
+
+--- Traza del contraejemplo ---
+Error: Invariant SinError500 is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "previa", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"", 0>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 2: <Previa("r1") line 89, col 3 to line 95, col 101 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "candado", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"", 0>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 3: <Candado("r1") line 99, col 3 to line 102, col 93 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "buscar", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"", 0>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 4: <Buscar("r1") line 106, col 3 to line 113, col 62 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "serie", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"", 0>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 5: <Serie("r1") line 117, col 3 to line 122, col 88 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "documento", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "r1"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 6: <Documento("r1") line 126, col 3 to line 128, col 107 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "idempotencia", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "r1"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 7: <Idempotencia("r1") line 132, col 3 to line 145, col 68 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> TRUE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "confirmar", r2 |-> "previa", r3 |-> "previa"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "r1"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 8: <Previa("r3") line 89, col 3 to line 95, col 101 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> TRUE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "confirmar", r2 |-> "previa", r3 |-> "candado"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "r1"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 9: <Candado("r3") line 99, col 3 to line 102, col 93 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> TRUE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "confirmar", r2 |-> "previa", r3 |-> "buscar"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "r1"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 10: <Buscar("r3") line 106, col 3 to line 113, col 62 of module Idempotencia>
+/\ docs = <<>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> TRUE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "confirmar", r2 |-> "previa", r3 |-> "serie"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "r1"]
+/\ idem = {}
+/\ ultimo = [S2 |-> 0, S1 |-> 0]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 11: <Confirmar("r1") line 149, col 3 to line 155, col 48 of module Idempotencia>
+/\ docs = <<<<"S1", 1>>>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "responder", r2 |-> "previa", r3 |-> "serie"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {[num |-> <<"S1", 1>>, huella |-> "A"]}
+/\ ultimo = [S2 |-> 0, S1 |-> 1]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"", 0>>]
+/\ candadoClave = "nadie"
+
+State 12: <Serie("r3") line 117, col 3 to line 122, col 88 of module Idempotencia>
+/\ docs = <<<<"S1", 1>>>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "responder", r2 |-> "previa", r3 |-> "documento"]
+/\ candadoSerie = [S2 |-> "r3", S1 |-> "nadie"]
+/\ idem = {[num |-> <<"S1", 1>>, huella |-> "A"]}
+/\ ultimo = [S2 |-> 0, S1 |-> 1]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"S2", 1>>]
+/\ candadoClave = "nadie"
+
+State 13: <Documento("r3") line 126, col 3 to line 128, col 107 of module Idempotencia>
+/\ docs = <<<<"S1", 1>>>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "responder", r2 |-> "previa", r3 |-> "idempotencia"]
+/\ candadoSerie = [S2 |-> "r3", S1 |-> "nadie"]
+/\ idem = {[num |-> <<"S1", 1>>, huella |-> "A"]}
+/\ ultimo = [S2 |-> 0, S1 |-> 1]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"S2", 1>>]
+/\ candadoClave = "nadie"
+
+State 14: <Idempotencia("r3") line 132, col 3 to line 145, col 68 of module Idempotencia>
+/\ docs = <<<<"S1", 1>>>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {}]
+/\ pc = [r1 |-> "responder", r2 |-> "previa", r3 |-> "conflicto"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {[num |-> <<"S1", 1>>, huella |-> "A"]}
+/\ ultimo = [S2 |-> 0, S1 |-> 1]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"S2", 1>>]
+/\ candadoClave = "nadie"
+
+State 15: <Conflicto("r3") line 165, col 3 to line 170, col 101 of module Idempotencia>
+/\ docs = <<<<"S1", 1>>>>
+/\ caidas = 0
+/\ pendiente = [r1 |-> FALSE, r2 |-> FALSE, r3 |-> FALSE]
+/\ resp = [r1 |-> {}, r2 |-> {}, r3 |-> {[num |-> <<"", 0>>, codigo |-> 500]}]
+/\ pc = [r1 |-> "responder", r2 |-> "previa", r3 |-> "fin"]
+/\ candadoSerie = [S2 |-> "nadie", S1 |-> "nadie"]
+/\ idem = {[num |-> <<"S1", 1>>, huella |-> "A"]}
+/\ ultimo = [S2 |-> 0, S1 |-> 1]
+/\ reintentos = [r1 |-> 0, r2 |-> 0, r3 |-> 0]
+/\ num = [r1 |-> <<"S1", 1>>, r2 |-> <<"", 0>>, r3 |-> <<"S2", 1>>]
+/\ candadoClave = "nadie"
+

@@ -1,0 +1,1 @@
+{"prueba":"almacenes equivalentes: memoria ≡ SQLite ≡ Postgres > memoria ≡ SQLite: la misma secuencia da los mismos resultados, byte a byte, y cumple los invariantes","casos":100000,"saltados":0,"semilla":20261204,"fallo":false}

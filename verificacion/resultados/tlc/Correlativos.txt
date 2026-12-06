@@ -1,0 +1,12 @@
+Modelo: Correlativos.tla   Configuración: Correlativos.cfg
+Esperado: sin violaciones (espacio de estados agotado)
+Obtenido: cumple   Estados generados: 822555   Estados distintos: 185026   Diámetro: 34   Tiempo: 11.5 s
+
+--- Resumen de TLC ---
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 88 and seed 5148871739077755651 with 20 workers on 20 cores with 3572MB heap and 64MB offheap memory [pid: 28328] (Windows 11 10.0 amd64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Progress(23) at 2026-12-03 16:24:30: 384.005 states generated (384.005 s/min), 87.862 distinct states found (87.862 ds/min), 11.709 states left on queue.
+Model checking completed. No error has been found.
+822555 states generated, 185026 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 34.
+Finished in 10s at (2026-12-03 16:24:32)

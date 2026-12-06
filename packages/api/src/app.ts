@@ -302,8 +302,21 @@ const respuestasError = respuestasDe(400, 401, 403, 413, 422, 429, 500);
 const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({ description, content: { 'application/json': { schema } } });
 const seguridad = [{ llave: [] }];
 
+/**
+ * `valor` con las claves de cada objeto en el orden de `molde` (las que no están en el molde, al final). Los valores
+ * son siempre los de `valor`.
+ */
+function enOrdenDe(valor: unknown, molde: unknown): unknown {
+  if (Array.isArray(valor)) return valor.map((v, i) => enOrdenDe(v, Array.isArray(molde) ? molde[i] : undefined));
+  if (valor === null || typeof valor !== 'object') return valor;
+  const v = valor as Record<string, unknown>;
+  const m = molde !== null && typeof molde === 'object' && !Array.isArray(molde) ? (molde as Record<string, unknown>) : {};
+  const claves = [...Object.keys(m).filter((k) => Object.hasOwn(v, k)), ...Object.keys(v).filter((k) => !Object.hasOwn(m, k))];
+  return Object.fromEntries(claves.map((k) => [k, enOrdenDe(v[k], m[k])]));
+}
+
 /** Rutas de la representación impresa de un documento emitido. */
-const conEnlaces = <R extends { documento: { numero: string } }>(r: R) => ({
+const conEnlaces =<R extends { documento: { numero: string } }>(r: R) => ({
   ...r,
   enlaces: {
     pdf: `/v1/documentos/${r.documento.numero}.pdf`,
@@ -340,6 +353,14 @@ function leerCursor<T>(cursor: string, valido: (v: unknown) => v is T): T {
   if (!valido(v)) throw new ErrorApi(400, 'CURSOR_INVALIDO', 'El cursor no es válido: usa el valor `siguiente` de la página anterior, sin cambios.');
   return v;
 }
+/** `limite` y la posición que trae el cursor de una lista paginada (400 `CURSOR_INVALIDO` si no es válida). */
+function leerPagina<T>(q: { limite?: number; cursor?: string }, valido: (v: unknown) => v is T) {
+  return { limite: q.limite ?? LIMITE_POR_DEFECTO, despues: q.cursor ? leerCursor(q.cursor, valido) : null };
+}
+/** Cursor `[microsegundos, id]` de las listas ordenadas por fecha de creación. */
+const esMicrosEId = (micros: RegExp, maximo: bigint, id: RegExp) => (v: unknown): v is [string, string] =>
+  Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && micros.test(v[0]) && BigInt(v[0]) <= maximo &&
+  typeof v[1] === 'string' && id.test(v[1]);
 /** De `limite + 1` filas, la página y el cursor de la siguiente si sobró una. */
 function paginar<F>(filas: F[], limite: number, llave: (f: F) => unknown) {
   const hayMas = filas.length > limite;
@@ -397,6 +418,8 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
   const guia = soluciones({ consola: cfg.consola ?? CONSOLA_POR_DEFECTO, modo: cfg.modo, hayDemo: cfg.hayDemo });
   /** La guía de un 422 fuera de `POST /v1/documentos`: sin reintentar con una Idempotency-Key que la ruta no lleva. */
   const guiaSinEmision = { ...guia, VALIDACION: 'Revisa `errores`: cada uno trae su código y su campo. Corrige y reintenta.' };
+  /** Un error de la API con su solución y el id de la solicitud. */
+  const responder = (c: Context<Env>, cuerpo: CuerpoError, estado: 400 | 415) => c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), estado);
   const conGuia = (p: ProblemaApi): ProblemaApi => conSolucion({ error: { codigo: '_', mensaje: '' }, errores: [p] }, guia).errores![0]!;
   const buscarLlave = (prefijo: string): Promise<BusquedaLlave> =>
     base.transaccion(async (t) => {
@@ -464,10 +487,9 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     porTenant: 4,
     proceso: Math.max(1, Math.floor((cfg.pool.options?.max ?? 10) / 4)),
   });
-  const limitePaginas = paginasDocumentos.middleware(
-    (c) => (c.get('sesion') as Sesion).tenant,
-    (c) => (c.get('sesion') as Sesion).prefijo,
-  );
+  const tenantDeSesion = (c: Context) => (c.get('sesion') as Sesion).tenant;
+  const prefijoDeSesion = (c: Context) => (c.get('sesion') as Sesion).prefijo;
+  const limitePaginas = paginasDocumentos.middleware(tenantDeSesion, prefijoDeSesion);
   const ultimoUso = new Map<string, number>();
 
   const app = new OpenAPIHono<Env>({
@@ -484,7 +506,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
           },
           errores: detalles,
         };
-        return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 400);
+        return responder(c, cuerpo, 400);
       }
       return undefined;
     },
@@ -584,14 +606,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       // El validador de Hono rechaza en texto plano un cuerpo que no es JSON: se responde con la forma de error de la API.
       // Solo ese caso; cualquier otro HTTPException sigue con su respuesta.
       if (e.status === 400 && e.message === MENSAJE_JSON_MAL_FORMADO) {
-        const cuerpo: CuerpoError = { error: { codigo: 'JSON_INVALIDO', mensaje: 'El cuerpo no es JSON válido: revisa comillas, comas y llaves.' } };
-        return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 400);
+        return responder(c, { error: { codigo: 'JSON_INVALIDO', mensaje: 'El cuerpo no es JSON válido: revisa comillas, comas y llaves.' } }, 400);
       }
       // El validador de Hono responde 415 en texto plano a un cuerpo sin `Content-Type: application/json`: también con
       // la forma de error de la API.
       if (e.status === 415) {
-        const cuerpo: CuerpoError = { error: { codigo: 'TIPO_DE_CONTENIDO', mensaje: 'El cuerpo debe ser JSON: envía la cabecera Content-Type: application/json.' } };
-        return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 415);
+        return responder(c, { error: { codigo: 'TIPO_DE_CONTENIDO', mensaje: 'El cuerpo debe ser JSON: envía la cabecera Content-Type: application/json.' } }, 415);
       }
       return e.getResponse();
     }
@@ -599,8 +619,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     // solicitud, no del servidor. Los esquemas ya rechazan los caracteres de control donde el texto va directo a la base.
     const sqlstate = (e as { code?: unknown }).code;
     if (sqlstate === '22021' || sqlstate === '22P05') {
-      const cuerpo: CuerpoError = { error: { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Un texto de la solicitud tiene un carácter que no se puede guardar (p. ej. U+0000).' } };
-      return c.json<CuerpoError>(conSolicitud(c, conSolucion(cuerpo, guia)), 400);
+      return responder(c, { error: { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Un texto de la solicitud tiene un carácter que no se puede guardar (p. ej. U+0000).' } }, 400);
     }
     registrar(`Error interno (solicitud ${c.get('idLog')})`, e);
     return c.json<CuerpoError>(conSolicitud(c, { error: { codigo: 'ERROR_INTERNO', mensaje: 'Error interno. Se registró para revisión.' } }), 500);
@@ -1142,14 +1161,10 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       responses: { 200: json(S.pagina('autorizaciones', S.Autorizacion), 'Una página'), ...respuestasDe(400, 401, 403, 429, 500) },
     }),
     async (c) => {
-      const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
       const punto = sesion(c).rol === 'caja' ? puntoDeCaja(c) : null;
-      const despues = q.cursor
-        ? leerCursor(q.cursor, (v): v is [string, string, string] =>
-            Array.isArray(v) && v.length === 3 && typeof v[0] === 'string' && IDENTIFICADOR.test(v[0]) &&
-            typeof v[1] === 'string' && /^\d{1,9}$/.test(v[1]) && typeof v[2] === 'string' && v[2].length <= 60)
-        : null;
+      const { limite, despues } = leerPagina(c.req.valid('query'), (v): v is [string, string, string] =>
+        Array.isArray(v) && v.length === 3 && typeof v[0] === 'string' && IDENTIFICADOR.test(v[0]) &&
+        typeof v[1] === 'string' && /^\d{1,9}$/.test(v[1]) && typeof v[2] === 'string' && v[2].length <= 60);
       const filas = await enTenant(c, async (tx) => {
         const params: unknown[] = [tx.tenant];
         let sql = 'SELECT datos, identificador, rango_inicial, cai FROM fhn_autorizaciones WHERE tenant = $1';
@@ -1351,9 +1366,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       let puntoEmision = cuerpo.puntoEmision;
       // Falla cerrado: una llave de caja sin punto de emisión completo (creada a mano o con la consola sin
       // --caja) no emite en la caja que pida el cuerpo.
-      if (s.rol === 'caja' && !(s.establecimiento && s.puntoEmision)) {
-        throw new ErrorApi(403, 'CAJA_SIN_PUNTO', 'Esta llave de caja no está atada a un punto de emisión; crea otra con establecimiento y punto de emisión.');
-      }
+      if (s.rol === 'caja') puntoDeCaja(c);
       if (s.establecimiento && s.puntoEmision) {
         if ((establecimiento && establecimiento !== s.establecimiento) || (puntoEmision && puntoEmision !== s.puntoEmision)) {
           throw new ErrorApi(403, 'CAJA_NO_AUTORIZADA', `Esta llave emite solo en ${s.establecimiento}-${s.puntoEmision}.`);
@@ -1406,6 +1419,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
           const doc = await almacen.transaccion((tx) => tx.buscarDocumento(numero));
           if (!doc) throw new Error(`Idempotencia: el documento ${numero} de una clave compactada no está en el almacén.`);
           respuestaPrevia = { documento: doc };
+        } else if (respuestaPrevia.documento) {
+          // La copia va en jsonb, que reordena las claves. Se devuelven en el orden del documento fiscal (columna
+          // json, el mismo de la respuesta original) para que la respuesta repetida sea idéntica byte a byte.
+          const previo = respuestaPrevia.documento as { numero: string };
+          const doc = await almacen.transaccion((tx) => tx.buscarDocumento(previo.numero));
+          if (doc) respuestaPrevia = { documento: enOrdenDe(previo, doc) };
         }
         c.header('Idempotency-Replayed', 'true');
         return c.json(conEnlaces(respuestaPrevia as { documento: { numero: string } }) as unknown as z.infer<typeof S.RespuestaEmision>, 201);
@@ -1422,10 +1441,12 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
         [tx.tenant, clave, ambito],
       )).rows[0];
 
-      const previa = await enTenant(c, buscarPrevia, false);
+      // Una sola lectura previa: la respuesta ya guardada de esta clave o, si no hay, el emisor.
+      const { previa, emisor } = await enTenant(c, async (tx) => {
+        const p = await buscarPrevia(tx);
+        return { previa: p, emisor: p ? null : await leerEmisor(tx) };
+      }, false);
       if (previa) return repetir(previa);
-
-      const emisor = await enTenant(c, leerEmisor, false);
       if (!emisor) throw new ErrorApi(409, 'SIN_EMISOR', 'Registra primero el emisor (POST /v1/emisores).');
       const { direccionesEstablecimiento, ...datosEmisor } = emisor.datos;
       const emisorDoc: EmisorCore = {
@@ -1469,18 +1490,18 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
             }
             const tx = comoTransaccionPostgres(t);
             respuesta = { documento: doc };
-            const r = await tx.consulta(
-              'INSERT INTO api_idempotencia (tenant, punto, clave, huella, codigo, respuesta) VALUES ($1, $2, $3, $4, 201, $5) ON CONFLICT DO NOTHING',
-              [tx.tenant, ambito, clave, huella, JSON.stringify(respuesta)],
-            );
-            // Otra solicitud con la misma clave ganó la carrera: se revierte esta emisión (el número no se consume).
-            if (r.rowCount === 0) throw CONFLICTO;
+            // La clave y el uso del mes en una sentencia: el uso solo sube si la clave entró.
             const mes = doc.fechaEmision.slice(0, 7);
             const uso = await tx.consulta<{ documentos: number }>(
-              `INSERT INTO api_uso (tenant, mes, documentos) VALUES ($1, $2, 1)
+              `WITH clave AS (
+                 INSERT INTO api_idempotencia (tenant, punto, clave, huella, codigo, respuesta) VALUES ($1, $2, $3, $4, 201, $5)
+                 ON CONFLICT DO NOTHING RETURNING tenant)
+               INSERT INTO api_uso (tenant, mes, documentos) SELECT tenant, $6, 1 FROM clave
                ON CONFLICT (tenant, mes) DO UPDATE SET documentos = api_uso.documentos + 1 RETURNING documentos`,
-              [tx.tenant, mes],
+              [tx.tenant, ambito, clave, huella, JSON.stringify(respuesta), mes],
             );
+            // Otra solicitud con la misma clave ganó la carrera: se revierte esta emisión (el número no se consume).
+            if (uso.rowCount === 0) throw CONFLICTO;
             // El entorno demo tiene un cupo de por vida. Suma también los meses de entornos ya existentes.
             const usados = demo && s.limiteMensual !== null
               ? await usoTotalDemo(tx)
@@ -1535,8 +1556,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       if (punto && q.identificador && !q.identificador.startsWith(`${punto}-`)) {
         throw new ErrorApi(403, 'CAJA_NO_AUTORIZADA', `Esta llave de caja solo consulta documentos de ${punto}.`);
       }
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
-      const despues = q.cursor ? leerCursor(q.cursor, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && esFechaCursor(v[0]) && typeof v[1] === 'string' && v[1].length <= 40) : null;
+      const { limite, despues } = leerPagina(q, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && esFechaCursor(v[0]) && typeof v[1] === 'string' && v[1].length <= 40);
       const { filas, traidas } = await enTenant(c, async (tx) => {
         const params: unknown[] = [tx.tenant, q.desde, q.hasta];
         let sql = 'SELECT fecha_emision::text AS fecha, numero, datos, octet_length(datos::text) AS bytes FROM fhn_documentos WHERE tenant = $1 AND fecha_emision >= $2 AND fecha_emision <= $3';
@@ -1647,10 +1667,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     porTenant: cfg.reportesSimultaneos ?? REPORTES_SIMULTANEOS,
     proceso: reportesSimultaneosProceso(cfg.reportesSimultaneosProceso, cfg.pool.options?.max ?? 10),
   });
-  const limiteReportes = reportes.middleware(
-    (c) => (c.get('sesion') as Sesion).tenant,
-    (c) => (c.get('sesion') as Sesion).prefijo,
-  );
+  const limiteReportes = reportes.middleware(tenantDeSesion, prefijoDeSesion);
   /**
    * Responde un reporte transmitido desde una transacción de solo lectura del tenant: `preparar` cuenta y aplica
    * el tope antes de enviar nada (un 422 todavía es posible) y `producir` escribe en la misma instantánea.
@@ -1810,14 +1827,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       // Una caja ve solo el libro de su punto de emisión, como en GET /v1/sesion. Los números llevan el punto al
       // inicio y las páginas van por número: recorrer las series del punto en orden da las mismas filas, en el mismo
       // orden, que el libro del tenant filtrado a ese punto.
-      const s = sesion(c);
-      let punto: string | null = null;
-      if (s.rol === 'caja') {
-        if (!s.establecimiento || !s.puntoEmision) {
-          throw new ErrorApi(403, 'CAJA_SIN_PUNTO', 'Esta llave de caja no está atada a un punto de emisión; crea otra con establecimiento y punto de emisión.');
-        }
-        punto = `${s.establecimiento}-${s.puntoEmision}`;
-      }
+      const punto = sesion(c).rol === 'caja' ? puntoDeCaja(c) : null;
       // Fila por fila, sin las líneas de cada documento (el libro solo usa encabezado y totales). Mismos bytes
       // que `libroVentasCSV(filas)` o que `JSON.stringify({ filas, resumen, excluidos })` con `libroVentas(docs)`,
       // sin tener todas las filas a la vez. Los documentos de prueba no entran: se cuentan en `excluidos`.
@@ -1926,8 +1936,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     async (c) => {
       exigirAdmin(c);
       const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
-      const cursor = q.cursor ? leerCursor(q.cursor, (v): v is string => typeof v === 'string' && UUID_ESTRICTO.test(v)) : null;
+      const { limite, despues: cursor } = leerPagina(q, (v): v is string => typeof v === 'string' && UUID_ESTRICTO.test(v));
       const tabla = q.origen === 'api' ? 'api_bitacora' : 'fhn_eventos';
       const evento = q.origen === 'api'
         ? "json_build_object('id', id_publico, 'instante', instante, 'actor', actor, 'operador', operador, 'accion', accion, 'detalle', detalle)"
@@ -2000,13 +2009,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     }),
     async (c) => {
       exigirAdmin(c);
-      const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
-      const despues = q.cursor
-        ? leerCursor(q.cursor, (v): v is [string, string] =>
-            Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && /^\d{1,19}$/.test(v[0]) &&
-            BigInt(v[0]) <= BIGINT_MAXIMO && typeof v[1] === 'string' && /^[0-9a-f]{12}$/.test(v[1]))
-        : null;
+      const { limite, despues } = leerPagina(c.req.valid('query'), esMicrosEId(/^\d{1,19}$/, BIGINT_MAXIMO, /^[0-9a-f]{12}$/));
       const filas = await enTenant(c, async (tx) => {
         const params: unknown[] = [tx.tenant];
         let sql = 'SELECT id, prefijo, nombre, rol, establecimiento, punto_emision, creada, revocada, ultimo_uso, (extract(epoch FROM creada) * 1000000)::bigint::text AS micros FROM api_llaves WHERE tenant = $1';
@@ -2101,13 +2104,7 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
     }),
     async (c) => {
       exigirAdmin(c);
-      const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
-      const despues = q.cursor
-        ? leerCursor(q.cursor, (v): v is [string, string] =>
-            Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && /^\d{1,19}$/.test(v[0]) &&
-            BigInt(v[0]) <= BIGINT_MAXIMO && typeof v[1] === 'string' && UUID_ESTRICTO.test(v[1]))
-        : null;
+      const { limite, despues } = leerPagina(c.req.valid('query'), esMicrosEId(/^\d{1,19}$/, BIGINT_MAXIMO, UUID_ESTRICTO));
       const filas = await enTenant(c, async (tx) => {
         const params: unknown[] = [tx.tenant];
         let sql = `SELECT ${COLUMNAS_WEBHOOK} FROM api_webhooks WHERE tenant = $1`;
@@ -2201,13 +2198,8 @@ export function crearApp(cfg: ConfigApi): OpenAPIHono<Env> {
       exigirAdmin(c);
       const { id } = c.req.valid('param');
       const q = c.req.valid('query');
-      const limite = q.limite ?? LIMITE_POR_DEFECTO;
       // Un cursor armado a mano no llega a la base: microsegundos dentro del rango de timestamptz y un UUID estricto.
-      const antesDe = q.cursor
-        ? leerCursor(q.cursor, (v): v is [string, string] =>
-            Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && /^\d{1,18}$/.test(v[0]) && BigInt(v[0]) <= MICROS_MAXIMOS &&
-            typeof v[1] === 'string' && UUID_ESTRICTO.test(v[1]))
-        : null;
+      const { limite, despues: antesDe } = leerPagina(q, esMicrosEId(/^\d{1,18}$/, MICROS_MAXIMOS, UUID_ESTRICTO));
       const filas = await enTenant(c, async (tx) => {
         await webhookDelTenant(tx, id, false);
         const params: unknown[] = [tx.tenant, id];
