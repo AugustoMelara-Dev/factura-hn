@@ -48,6 +48,8 @@ packages/api/carga/resultados/
 # Pruebas de mutación (Stryker): copia aislada e informes locales.
 .stryker-tmp/
 packages/core/reports/
+# Salida local de los scripts de calidad (propiedades, carga, resiliencia, OWASP, mutación).
+.calidad/
 # Verificación formal: herramientas descargadas (tla2tools.jar) y archivos de trabajo de TLC. Los resúmenes de
 # resultados sí se versionan.
 verificacion/herramientas/

@@ -106,6 +106,11 @@ conBase('modo demo', () => {
     const llaveMcp = llaveDeTokenMcp(e.mcp.url.split('/').pop())!;
     const s = await json(await cliente(app, llaveMcp)('GET', '/v1/sesion'));
     expect(s.sesion?.tenant ?? s.tenant).toBe(e.entorno.id);
+    // El token va en una URL: es de una llave de caja en 000-001, que emite pero no anula.
+    expect(s.sesion.llave).toMatchObject({ rol: 'caja', establecimiento: '000', puntoEmision: '001' });
+    const anular = await cliente(app, llaveMcp)('POST', `/v1/documentos/${documento.numero}/anular`, { motivo: 'Prueba desde la URL del MCP' });
+    expect(anular.status).toBe(403);
+    expect((await json(anular)).error.codigo).toBe('SOLO_ADMIN');
     const conector = cliente(app, llaveMcp);
     expect((await conector('GET', '/v1/llaves')).status).toBe(403);
     expect((await conector('DELETE', `/v1/llaves/${e.mcp.prefijo}`)).status).toBe(403);
@@ -360,7 +365,7 @@ conBase('modo demo', () => {
       const { app } = await appDemo({ solicitudesPorMinuto: 30, solicitudesPorMinutoGlobal: 300, solicitudesPorEntorno: 100_000 });
       const a = await json(await crear(app));
       const b = await json(await crear(app));
-      // Las dos llaves admin del entorno A (la del visitante y la del MCP), alternadas.
+      // Las dos llaves del entorno A (la admin del visitante y la de caja del MCP), alternadas.
       const llavesA = [a.llave, llaveDeTokenMcp(String(a.mcp.url).split('/').pop()!)!];
       let negadas = 0;
       for (let i = 0; i < 400; i++) if ((await cliente(app, llavesA[i % 2])('GET', '/v1/sesion')).status === 429) negadas++;

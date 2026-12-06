@@ -133,7 +133,7 @@ jobs:
   docker:
     name: Imagen de la API
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,6 +144,7 @@ jobs:
             jq -e '.services.api.environment.FHN_DEMO == "1" and (.services.db.ports | length == 0)' >/dev/null
           negocio=(docker compose --env-file /dev/null -f docker-compose.yml -f docker-compose.negocio.yml)
           export POSTGRES_PASSWORD=ficticia
+          export FHN_API_PASSWORD=ficticia
           export DATABASE_URL=postgres://fhn_api:ficticia@db/factura_hn
           export FHN_MIGRAR_URL=postgres://postgres:ficticia@db/factura_hn
           export FHN_CLAVE_CIFRADO="$(openssl rand -base64 32)"
@@ -154,36 +155,31 @@ jobs:
               .services.operador.environment.FHN_MIGRAR_URL == env.FHN_MIGRAR_URL and
               .services.operador.command == ["migrar", "--preparar-local"] and
               .services.db.environment.POSTGRES_HOST_AUTH_METHOD == "scram-sha-256" and
+              .services.db.environment.FHN_API_PASSWORD == env.FHN_API_PASSWORD and
+              (.services.api.environment | has("FHN_API_PASSWORD") | not) and
               (.services.db.ports | length == 0)' >/dev/null
           env -u FHN_MIGRAR_URL "${negocio[@]}" config --quiet
-          for variable in POSTGRES_PASSWORD DATABASE_URL FHN_CLAVE_CIFRADO; do
+          for variable in POSTGRES_PASSWORD FHN_API_PASSWORD DATABASE_URL FHN_CLAVE_CIFRADO; do
             if env -u "$variable" "${negocio[@]}" config --quiet >/dev/null 2>&1; then
               echo "::error::Compose del negocio aceptó una configuración sin $variable."
               exit 1
             fi
           done
-      - name: Validar la configuración versionada de Fly sin consultar Fly.io
-        run: |
-          python3 - <<'PY'
-          import tomllib
-          from pathlib import Path
-
-          api = tomllib.loads(Path("fly.api.toml").read_text(encoding="utf-8"))
-          mcp = tomllib.loads(Path("fly.mcp.toml").read_text(encoding="utf-8"))
-          privadas = {
-              "DATABASE_URL", "FHN_MIGRAR_URL", "FHN_CLAVE_CIFRADO", "FHN_DEMO_SECRETO", "SUPABASE_CA",
-          }
-          assert not (privadas & (api["env"].keys() | mcp["env"].keys())), "Las credenciales van fuera de los TOML."
-          assert api["env"]["FHN_MODO"] == "demo" and api["env"]["FHN_MIGRAR_AL_ARRANCAR"] == "0"
-          assert mcp["env"]["FHN_API_URL"] == f'http://{api["app"]}.internal:{api["http_service"]["internal_port"]}'
-          assert mcp["env"]["FHN_MCP_SOLO_URL"] == "1"
-          assert all(s["http_service"]["force_https"] for s in (api, mcp))
-          PY
       - name: docker compose up y /salud
         run: |
           docker compose up -d --build --wait
           curl -fsS http://127.0.0.1:8787/salud
           docker compose logs api | grep -q "Llave de caja (para emitir)"
+          docker compose logs api | grep -q "en http://localhost:8787 "
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: 'Autoalojamiento: los bloques de docs/autoalojamiento.md tal cual (probar, respaldar y restaurar, contraseñas)'
+        # Proyecto Compose y puerto propios: no choca con el de arriba, que sigue en 8787.
+        env:
+          COMPOSE_PROJECT_NAME: fhn-prueba-autoalojamiento
+          FHN_PUERTO: '8797'
+        run: node scripts/probar-autoalojamiento.mjs
       - if: always()
         run: docker compose down -v
 

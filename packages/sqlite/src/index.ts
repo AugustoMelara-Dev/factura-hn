@@ -151,6 +151,9 @@ interface FilaSerie {
 export class AlmacenSQLite implements AlmacenFiscal {
   private cola: Promise<unknown> = Promise.resolve();
   private readonly esperaMaxima: number;
+  private readonly wal: boolean;
+  /** Se resuelve cuando el esquema está aplicado. Cada transacción la espera antes de empezar. */
+  private apertura: Promise<void> = Promise.resolve();
   /** Sentencias preparadas una vez por conexión y reutilizadas (SQLite las vuelve a preparar si cambia el esquema). */
   private readonly sentencias = new Map<string, SentenciaSQLite>();
 
@@ -159,24 +162,51 @@ export class AlmacenSQLite implements AlmacenFiscal {
     opciones: OpcionesAlmacenSQLite = {},
   ) {
     this.esperaMaxima = opciones.esperaMaxima ?? 10_000;
+    this.wal = opciones.wal ?? true;
     // La espera la hace el adaptador de forma asíncrona; una espera síncrona del driver bloquearía el hilo
     // y a la otra caja del mismo proceso que tiene el bloqueo.
     db.exec('PRAGMA busy_timeout = 0');
-    if (opciones.wal ?? true) db.exec('PRAGMA journal_mode = WAL');
-    db.exec('PRAGMA foreign_keys = ON');
-    // SQLite solo ejecuta los disparadores DELETE de un REPLACE si la conexión los habilita.
-    db.exec('PRAGMA recursive_triggers = ON');
-    db.exec('SAVEPOINT fhn_migrar');
     try {
-      db.exec(ESQUEMA_SQLITE);
-      db.exec('RELEASE fhn_migrar');
+      this.aplicarEsquema();
+    } catch (e) {
+      if (!esOcupada(e)) throw e;
+      // Otra caja tiene la base ocupada: el esquema se aplica en cuanto se libere (hasta `esperaMaxima`), y las
+      // transacciones esperan a que termine. Así abrir el almacén no falla mientras otra caja emite.
+      this.apertura = this.aplicarEsquemaConEspera();
+      this.apertura.catch(() => undefined); // el error lo recibe la primera transacción
+    }
+  }
+
+  /** Modo WAL y esquema, en una transacción: o queda todo aplicado o nada. */
+  private aplicarEsquema(): void {
+    if (this.wal) this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('PRAGMA foreign_keys = ON');
+    // SQLite solo ejecuta los disparadores DELETE de un REPLACE si la conexión los habilita.
+    this.db.exec('PRAGMA recursive_triggers = ON');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec(ESQUEMA_SQLITE);
+      this.db.exec('COMMIT');
     } catch (e) {
       try {
-        db.exec('ROLLBACK TO fhn_migrar; RELEASE fhn_migrar');
+        this.db.exec('ROLLBACK');
       } catch {
-        // SQLite puede haber revertido ya la transacción.
+        // No había transacción que revertir.
       }
       throw e;
+    }
+  }
+
+  private async aplicarEsquemaConEspera(): Promise<void> {
+    const limite = Date.now() + this.esperaMaxima;
+    for (let intento = 0; ; intento++) {
+      await pausa(Math.min(50, 1 + intento) + Math.random() * 3);
+      try {
+        this.aplicarEsquema();
+        return;
+      } catch (e) {
+        if (!esOcupada(e) || Date.now() > limite) throw e;
+      }
     }
   }
 
@@ -189,6 +219,7 @@ export class AlmacenSQLite implements AlmacenFiscal {
   }
 
   private async ejecutar<T>(fn: (tx: TransaccionFiscal) => Promise<T>): Promise<T> {
+    await this.apertura;
     const limite = Date.now() + this.esperaMaxima;
     for (let intento = 0; ; intento++) {
       try {

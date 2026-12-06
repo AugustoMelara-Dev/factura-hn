@@ -16,10 +16,13 @@ services:
     volumes:
       - datos:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d factura_hn"]
+      # Por TCP y no por el socket: mientras se crea la base, Postgres arranca un servidor temporal que solo
+      # escucha en el socket. Así «sano» quiere decir que ya acepta conexiones de verdad.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d factura_hn"]
       interval: 2s
       timeout: 3s
       retries: 30
+      start_period: 60s
 
   api:
     build:
@@ -37,6 +40,8 @@ services:
       FHN_MODO: local
       # Tenant «demo» aparte, con CAI FICTICIO (sin validez fiscal).
       FHN_DEMO: "1"
+      # Solo para que el log al arrancar dé la URL exacta en tu equipo (adentro el proceso escucha en 8787).
+      FHN_PUERTO: ${FHN_PUERTO:-8787}
     ports:
       - "127.0.0.1:${FHN_PUERTO:-8787}:8787"
     depends_on:

@@ -4,8 +4,12 @@
  * o con el MCP Inspector.
  *
  * Corre como su propio proceso y habla con la API de factura-hn por HTTP, con una llave de API por conexión:
- * - `POST|GET|DELETE /mcp` con `Authorization: Bearer <llave fhn_… o token fhnmcp_…>`.
- * - `POST|GET|DELETE /mcp/<token>`: compatibilidad opcional para clientes que solo aceptan una URL.
+ * - `POST|GET|DELETE /mcp` con `Authorization: Bearer <llave fhn_… o token fhnmcp_…>`: MCP Inspector, un agente
+ *   propio o un cliente que manda cabeceras.
+ * - `POST|GET|DELETE /mcp/<token>`: compatibilidad opcional (`FHN_MCP_URL_LEGADA=1`, o `FHN_MCP_SOLO_URL=1`) para
+ *   clientes que solo aceptan una URL, como un conector personalizado de Claude o ChatGPT. El token `fhnmcp_…` lo crea
+ *   `factura-hn-api llave crear … --mcp`; de él se deriva la llave (ver `token.ts`). Desactivada por defecto.
+ * Un token `fhnmcp_` (en la URL o por Bearer) solo vale si es de una llave de caja: no anula ni administra.
  *
  * No guarda datos ni credenciales: cada sesión MCP vive en memoria, atada a su llave, y vence por inactividad. La API
  * hace todo lo demás (aislamiento por tenant con RLS, límites, idempotencia, reglas fiscales).
@@ -29,7 +33,10 @@ export const ORIGENES_MCP_POR_DEFECTO = ['https://claude.ai', 'https://claude.co
 export interface OpcionesMcpHttp extends Pick<OpcionesServidorMCP, 'permitirEmisionesSinConfirmacion'> {
   /** URL de la API de factura-hn (p. ej. la de la red privada del proveedor). */
   urlApi: string;
-  /** Dónde emite cada sesión. Por defecto 000 y 001 (el punto de los entornos de prueba). */
+  /**
+   * Dónde emite una sesión abierta con una llave sin caja (admin). Por defecto 000 y 001. Una llave de caja emite
+   * siempre en su propio punto de emisión, el que devuelve `GET /v1/sesion`.
+   */
   establecimiento?: string;
   puntoEmision?: string;
   /**
@@ -185,6 +192,16 @@ interface Sesion {
 
 const alcanceDe = ({ tenant, modoTenant, llave }: SesionApi) =>
   JSON.stringify([tenant, modoTenant, llave?.id, llave?.rol, llave?.establecimiento, llave?.puntoEmision]);
+
+/** Rol de la llave de la sesión y su caja (el punto de emisión al que está atada, si lo tiene). */
+function rolYCaja({ llave }: SesionApi): { rol: 'admin' | 'caja'; caja: { establecimiento: string; puntoEmision: string } | null } {
+  const establecimiento = llave?.establecimiento;
+  const puntoEmision = llave?.puntoEmision;
+  return {
+    rol: llave?.rol === 'caja' ? 'caja' : 'admin',
+    caja: establecimiento && puntoEmision ? { establecimiento, puntoEmision } : null,
+  };
+}
 
 /** Error JSON-RPC sin id, con el mensaje en español, y el estado HTTP. */
 function responderError(res: ServerResponse, estado: number, mensaje: string, codigo = -32000, cabeceras: Record<string, string> = {}): void {
@@ -403,12 +420,16 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
   const barrido = setInterval(limpiarVencidas, Math.min(60_000, Math.max(1000, Math.floor(inactiva / 2))));
   barrido.unref();
 
-  /** La llave de la solicitud: del token de la ruta o de `Authorization: Bearer`. */
-  function llaveDe(req: IncomingMessage, ruta: string): string {
+  /**
+   * La llave de la solicitud: del token de la ruta (si la ruta legada está activa) o de `Authorization: Bearer`.
+   * `porToken` dice si vino de un token `fhnmcp_`, que puede ir en una URL y solo puede ser de una llave de caja.
+   */
+  function llaveDe(req: IncomingMessage, ruta: string): { llave: string; porToken: boolean } {
     if (ruta !== '/mcp') {
       if (!permitirUrlLegada) throw new ErrorHttp(404, 'Ruta no encontrada.');
       const m = /^\/mcp\/([^/]+)$/.exec(ruta);
-      if (!m) throw new ErrorHttp(404, 'Ruta no encontrada.');
+      // Otra ruta bajo /mcp/ (p. ej. /mcp/<token>/x) no existe: no se responde como si faltara la llave.
+      if (!m) throw new ErrorHttp(404, 'No existe esta URL del MCP. Revisa que la copiaste completa.');
       if (req.headers.authorization !== undefined) throw new ErrorHttp(400, 'Usa una sola credencial por solicitud.');
       let token: string;
       try {
@@ -419,23 +440,28 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
       const llave = llaveDeTokenMcp(token);
       // Un token que no tiene la forma se responde como una ruta inexistente: no se distingue de un error de tipeo.
       if (!llave) throw new ErrorHttp(404, 'No existe esta URL del MCP. Revisa que la copiaste completa.');
-      return llave;
+      return { llave, porToken: true };
     }
-    if (!permitirBearer) throw new ErrorHttp(404, 'Ruta no encontrada.');
+    if (!permitirBearer) {
+      throw new ErrorHttp(404, permitirUrlLegada ? 'Ruta no encontrada. Usa la URL del MCP con tu token (/mcp/<token>).' : 'Ruta no encontrada.');
+    }
     const auth = String(req.headers.authorization ?? '');
     const credencial = /^bearer +(\S+)$/i.exec(auth.trim())?.[1] ?? '';
     const llave = esLlaveApi(credencial) ? credencial : llaveDeTokenMcp(credencial);
     if (!llave) {
-      throw new ErrorHttp(401, 'Falta la llave: usa la cabecera Authorization: Bearer en /mcp.');
+      throw new ErrorHttp(401, permitirUrlLegada
+        ? 'Falta la llave: usa la URL del MCP con tu token (/mcp/<token>) o la cabecera Authorization: Bearer con tu llave de factura-hn.'
+        : 'Falta la llave: usa la cabecera Authorization: Bearer en /mcp.');
     }
-    return llave;
+    return { llave, porToken: !esLlaveApi(credencial) };
   }
 
   /**
    * Comprueba la llave y el alcance en la API antes de abrir o usar una sesión. Una denegación invalida también
-   * las comprobaciones de la misma llave que ya estaban en curso.
+   * las comprobaciones de la misma llave que ya estaban en curso. Un token `fhnmcp_` (`porToken`) solo vale si es de
+   * una llave de caja: la URL puede filtrarse, así que no puede anular ni administrar.
    */
-  async function validarLlave(llave: string, huella: string, ip: string, direccion: string, inicial: boolean) {
+  async function validarLlave(llave: string, huella: string, ip: string, direccion: string, inicial: boolean, porToken: boolean) {
     const enVuelo = validacionesIp.get(ip) ?? { total: 0, iniciales: 0 };
     const espera = inicial ? rechazos.espera(ip, enVuelo.iniciales) : 0;
     if (espera) throw new ErrorHttp(429, 'Demasiadas llaves o URL del MCP no válidas desde tu dirección. Espera y reintenta.', -32000, { 'retry-after': String(espera) });
@@ -449,12 +475,12 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
     const vigencia = validacionesLlave.get(huella) ?? { total: 0, invalidada: false };
     vigencia.total++;
     validacionesLlave.set(huella, vigencia);
+    let datos: SesionApi;
     try {
       const signal = AbortSignal.timeout(validacionTimeout);
-      const datos = await crearCliente({ url: urlApi, llave, fetch: fetchConCliente(fetchApi, direccion, signal) }).sesion();
+      datos = await crearCliente({ url: urlApi, llave, fetch: fetchConCliente(fetchApi, direccion, signal) }).sesion();
       signal.throwIfAborted();
       if (typeof datos?.tenant !== 'string' || !datos.tenant) throw new Error('Respuesta de sesión no válida.');
-      return { datos, vigencia };
     } catch (e) {
       if (e instanceof ErrorFacturaHN && (e.estado === 401 || e.estado === 403)) {
         vigencia.invalidada = true;
@@ -474,6 +500,18 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
       if (--enVuelo.total === 0) validacionesIp.delete(ip);
       if (--vigencia.total === 0) validacionesLlave.delete(huella);
     }
+    // Una caja sin punto de emisión no llega a operar: la API la rechaza (CAJA_SIN_PUNTO).
+    if (porToken && rolYCaja(datos).rol !== 'caja') {
+      // Si la llave cambió de rol con una sesión abierta, la sesión también se retira.
+      vigencia.invalidada = true;
+      retirarLlave(huella);
+      throw new ErrorHttp(
+        403,
+        'Esta URL del MCP es de una llave admin, y la URL del MCP solo puede ser de una llave de caja (no anula ni administra). ' +
+          'Revócala y crea otra con: factura-hn-api llave crear <tenant> --rol caja --caja 000-001 --mcp',
+      );
+    }
+    return { datos, vigencia };
   }
 
   function reservarSesion(id: string, nueva: Sesion): void {
@@ -503,11 +541,12 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
 
   async function iniciarSesion(req: IncomingMessage, res: ServerResponse, cuerpo: unknown, llave: string, huella: string, datos: SesionApi, ip: string, direccion: string): Promise<void> {
     const id = randomUUID();
-    const backend = new BackendApi({
-      url: urlApi, llave, establecimiento: o.establecimiento ?? '000', puntoEmision: o.puntoEmision ?? '001', fetch: fetchConCliente(fetchApi, direccion),
-    });
+    // Una llave de caja emite en su caja; el punto del servidor es solo el de las llaves sin caja.
+    const { rol, caja } = rolYCaja(datos);
+    const punto = caja ?? { establecimiento: o.establecimiento ?? '000', puntoEmision: o.puntoEmision ?? '001' };
+    const backend = new BackendApi({ url: urlApi, llave, ...punto, rol, fetch: fetchConCliente(fetchApi, direccion) });
     const servidor = crearServidorMCP(backend, {
-      maxResultado: o.maxResultado ?? 64 * 1024, permitirEmisionesSinConfirmacion: o.permitirEmisionesSinConfirmacion,
+      maxResultado: o.maxResultado ?? 64 * 1024, permitirEmisionesSinConfirmacion: o.permitirEmisionesSinConfirmacion, remoto: true,
     });
     const eventos = new EventosEnMemoria(presupuesto, 200, maxBytesSesion);
     const quitar = () => {
@@ -575,7 +614,7 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
       throw new ErrorHttp(405, 'Método no permitido: usa POST, GET o DELETE.', -32000, { allow: 'POST, GET, DELETE' });
     }
 
-    const llave = llaveDe(req, ruta);
+    const { llave, porToken } = llaveDe(req, ruta);
     // El transporte necesita la ruta del recurso, nunca el token legado ni la consulta.
     req.url = '/mcp';
     const huella = createHash('sha256').update(llave).digest('hex');
@@ -600,7 +639,7 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
 
     if (typeof idSesion === 'string' && idSesion) {
       const s = buscarSesion(idSesion, huella);
-      const { datos, vigencia } = await validarLlave(llave, huella, ip, direccion, false);
+      const { datos, vigencia } = await validarLlave(llave, huella, ip, direccion, false, porToken);
       if (vigencia.invalidada || buscarSesion(idSesion, huella) !== s) throw sinSesion();
       if (s.alcance !== alcanceDe(datos)) {
         vigencia.invalidada = true;
@@ -622,7 +661,7 @@ export function crearManejadorMcpHttp(o: OpcionesMcpHttp): ManejadorMcpHttp {
     if (!isJsonContentType(req.headers['content-type'] ?? null)) {
       throw new ErrorHttp(415, 'Envía el cuerpo de initialize como application/json.');
     }
-    const { datos, vigencia } = await validarLlave(llave, huella, ip, direccion, true);
+    const { datos, vigencia } = await validarLlave(llave, huella, ip, direccion, true, porToken);
     if (vigencia.invalidada) throw new ErrorHttp(401, 'La API no acepta esta llave o esta URL del MCP.');
     if (!res.destroyed) await iniciarSesion(req, res, cuerpo, llave, huella, datos, ip, direccion);
   }
@@ -671,6 +710,19 @@ export async function servirMcpHttp(o: OpcionesMcpHttp & { puerto?: number; host
   };
 }
 
+/**
+ * Línea del log al arrancar el MCP remoto: el puerto y qué rutas acepta. No lleva la dirección de la API ni la de
+ * escucha (el log puede terminar en un sistema de terceros).
+ */
+export function lineaArranqueHttp(o: { puerto: number; permitirBearer?: boolean; permitirUrlLegada?: boolean }): string {
+  const bearer = o.permitirBearer ?? true;
+  const legada = o.permitirUrlLegada ?? !bearer;
+  const rutas = bearer
+    ? legada ? 'rutas /mcp (Bearer) y /mcp/<token> (URL legada)' : 'ruta /mcp (Bearer)'
+    : legada ? 'ruta /mcp/<token> (solo URL)' : 'sin rutas del MCP (revisa FHN_MCP_SOLO_URL y FHN_MCP_URL_LEGADA)';
+  return `factura-hn MCP remoto: escucha en el puerto ${o.puerto}, ${rutas}.`;
+}
+
 /** Lee la configuración del MCP remoto de las variables de entorno (ver el README). */
 export function opcionesMcpHttpDesdeEntorno(env: NodeJS.ProcessEnv): OpcionesMcpHttp & { puerto: number; host: string } {
   if (!env.FHN_API_URL) throw new Error('Falta FHN_API_URL: la URL de la API de factura-hn a la que llama el MCP remoto.');
@@ -690,7 +742,7 @@ export function opcionesMcpHttpDesdeEntorno(env: NodeJS.ProcessEnv): OpcionesMcp
     }
   }
   const cabecera = env.FHN_IP_CLIENTE_CABECERA?.trim().toLowerCase() || undefined;
-  if (cabecera && !/^[a-z0-9-]{1,64}$/.test(cabecera)) throw new Error('FHN_IP_CLIENTE_CABECERA debe ser el nombre de una cabecera, p. ej. Fly-Client-IP.');
+  if (cabecera && !/^[a-z0-9-]{1,64}$/.test(cabecera)) throw new Error('FHN_IP_CLIENTE_CABECERA debe ser el nombre de una cabecera, p. ej. X-Real-IP.');
   const redesIpCliente = leerRedesIpCliente(env.FHN_IP_CLIENTE_REDES);
   if (cabecera && !redesIpCliente.length) {
     console.warn(

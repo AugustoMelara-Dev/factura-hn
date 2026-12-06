@@ -5,15 +5,34 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, RequestId } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { esDocumentoDePrueba, renderizarTexto, type AutorizacionCAI, type DocumentoFiscal, type Problema } from 'factura-hn';
+import { esDocumentoDePrueba, esFechaValida, fechaHonduras, renderizarTexto, type AutorizacionCAI, type DocumentoFiscal, type Problema } from 'factura-hn';
 import { ErrorBackend, type Backend, type EntradaSinEmisor, type ResultadoEmision } from './backend';
 import { esCAIDemo, LEYENDA_PRUEBA } from './demo';
+import { mensajeEnEspanol } from './mensajes-forma';
 import { lineaProblema, problemasConSolucion } from './soluciones';
 import { transporteCancelable } from './transporte';
 import { versionPaquete } from './version';
 
 const Monto = z.union([z.string(), z.number()]).describe('Decimal; mejor como texto, p. ej. "57.50".');
 const Fecha = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('YYYY-MM-DD');
+/** Días que lista `listar_documentos` sin fechas, y cuántos documentos devuelve como máximo. */
+const DIAS_LISTA = 31;
+const MAX_LISTA = 100;
+
+/**
+ * Un período válido: fechas que existen y desde no después de hasta (los mismos errores que la API, también en
+ * modo SQLite).
+ */
+function problemasDePeriodo(desde: string, hasta: string): Problema[] {
+  const problemas: Problema[] = [];
+  for (const [campo, v] of [['desde', desde], ['hasta', hasta]] as const) {
+    if (!esFechaValida(v)) problemas.push({ codigo: 'SOLICITUD_INVALIDA', mensaje: `La fecha ${v} no existe en el calendario.`, campo });
+  }
+  if (!problemas.length && desde > hasta) {
+    problemas.push({ codigo: 'SOLICITUD_INVALIDA', mensaje: `desde (${desde}) debe ser anterior o igual a hasta (${hasta}).`, campo: 'desde' });
+  }
+  return problemas;
+}
 const Numero = z.string().regex(/^\d{3}-\d{3}-\d{2}-\d{8}$/).describe('Número de 16 dígitos, p. ej. 000-001-01-00000001');
 const Linea = z.object({
   descripcion: z.string().min(1),
@@ -97,9 +116,10 @@ const okConDatos = (texto: string, datos: Record<string, unknown>): CallToolResu
  * Resultado de error: cada problema con su mensaje (tal cual), qué hacer y el enlace a la guía de errores. Un
  * error sin lista de problemas se presenta como uno solo, con su código.
  */
-function fallo(e: unknown): CallToolResult {
+function fallo(e: unknown, soluciones: Record<string, string> = {}): CallToolResult {
   const error = e instanceof ErrorBackend ? e : new ErrorBackend('ERROR_INTERNO', 'Ocurrió un error interno. Verifica el estado de la operación antes de reintentar.');
-  const errores = problemasConSolucion(error);
+  // `soluciones` reemplaza la solución de un código en este contexto (p. ej. en el MCP remoto).
+  const errores = problemasConSolucion(error).map((p) => (Object.hasOwn(soluciones, p.codigo) ? { ...p, solucion: soluciones[p.codigo]! } : p));
   const lista = errores.map(lineaProblema).join('\n');
   return {
     ...okConDatos(
@@ -135,19 +155,6 @@ const resumen = (d: DocumentoFiscal) =>
   (d.advertencias.length ? `\nAvisos:\n${d.advertencias.map((a) => `- [${a.codigo}] ${a.mensaje}`).join('\n')}` : '');
 
 // --- Validación de argumentos en español -------------------------------------------------------------------
-
-const LOCALE_ES = z.locales.es().localeError;
-const LOCALE_EN = z.locales.en().localeError;
-const textoDe = (m: unknown): string | undefined => (typeof m === 'string' ? m : (m as { message?: string } | null | undefined)?.message);
-
-/** Mensaje en español de un problema de Zod; un mensaje propio del esquema se respeta (como en la API). */
-function mensajeEnEspanol(issue: z.core.$ZodIssue, datos: unknown): string {
-  const input = issue.path.reduce<unknown>((v, k) => (v !== null && typeof v === 'object' ? (v as Record<PropertyKey, unknown>)[k as PropertyKey] : undefined), datos);
-  if (input === undefined && issue.code === 'invalid_type') return 'Falta este dato (es obligatorio).';
-  const conEntrada = { ...issue, input } as Parameters<typeof LOCALE_ES>[0];
-  if (textoDe(LOCALE_EN(conEntrada)) !== issue.message) return issue.message;
-  return textoDe(LOCALE_ES(conEntrada)) ?? issue.message;
-}
 
 /** Marca del resultado de una validación que falló (ver `validarEnEspanol`). */
 const INVALIDO = Symbol('argumentos inválidos');
@@ -202,6 +209,11 @@ export interface OpcionesServidorMCP {
    */
   permitirEmisionesSinConfirmacion?: boolean;
   /**
+   * true en el MCP remoto (HTTP): ahí `FHN_MCP_PERMITIR_DESTRUCTIVAS` no aplica, así que el error de un cliente sin
+   * elicitación no la recomienda.
+   */
+  remoto?: boolean;
+  /**
    * Caracteres como máximo del resultado de una herramienta (texto y datos juntos, en JSON). Más allá, el texto se
    * recorta, los datos estructurados se omiten y se avisa. Sin valor, no hay tope (stdio). El MCP remoto lo fija.
    */
@@ -239,6 +251,12 @@ function acotar(r: CallToolResult, max: number | undefined): CallToolResult {
   return resultado;
 }
 
+/** Qué hacer sin elicitación en el MCP remoto: ahí no hay variable que la reemplace. */
+const SOLUCION_CONFIRMACION_REMOTO =
+  'Esta herramienta pide la confirmación del usuario en el cliente MCP (elicitación) y este cliente no la ofrece. Díselo al ' +
+  'usuario: que use un cliente MCP que pida confirmaciones, o que anule o registre el CAI con una llave admin desde la API ' +
+  '(o con `npx -y @factura-hn/mcp registrar-cai`).';
+
 const CONFIRMAR = {
   type: 'object' as const,
   properties: { confirmar: { type: 'boolean' as const, title: 'Confirmo', description: 'Marca para confirmar. Sin marcar, no se hace nada.', default: false } },
@@ -249,7 +267,13 @@ const CONFIRMAR = {
  * Pide al usuario, por elicitación MCP, que confirme una escritura. Sin elicitación, solo sigue si
  * el servidor permite la escritura en ese cliente o si no tiene valor fiscal.
  */
-async function confirmar(s: McpServer, mensaje: string, sinElicitacion: boolean, extra: { signal: AbortSignal; requestId: RequestId }): Promise<CallToolResult | null> {
+async function confirmar(
+  s: McpServer,
+  mensaje: string,
+  sinElicitacion: boolean,
+  extra: { signal: AbortSignal; requestId: RequestId },
+  solucionSinElicitacion?: string,
+): Promise<CallToolResult | null> {
   const { signal, requestId } = extra;
   signal.throwIfAborted();
   if (!s.server.getClientCapabilities()?.elicitation?.form) {
@@ -259,6 +283,7 @@ async function confirmar(s: McpServer, mensaje: string, sinElicitacion: boolean,
         'CONFIRMACION_NO_DISPONIBLE',
         'Tu cliente MCP no puede pedirle confirmación al usuario (no ofrece elicitación), así que esta herramienta no se ejecutó.',
       ),
+      solucionSinElicitacion ? { CONFIRMACION_NO_DISPONIBLE: solucionSinElicitacion } : {},
     );
   }
   let r;
@@ -303,6 +328,11 @@ export function crearServidorMCP(backend: Backend, opciones: OpcionesServidorMCP
       acotar((await (esInvalido(a) ? falloDeArgumentos(a[INVALIDO]) : manejador(a, extra))) as CallToolResult, opciones.maxResultado);
     return registrarHerramienta(nombre, config as never, conValidacion as never);
   }) as typeof s.registerTool;
+
+  // Anular y registrar CAI sin elicitación: `permitirDestructivas` solo vale por stdio. En el MCP remoto no aplica,
+  // y el error de un cliente sin elicitación no la recomienda.
+  const destructivasSinConfirmacion = opciones.permitirDestructivas === true && !opciones.remoto;
+  const solucionDestructivas = opciones.remoto ? SOLUCION_CONFIRMACION_REMOTO : undefined;
 
   async function confirmarEmision(
     entrada: EntradaSinEmisor,
@@ -445,13 +475,16 @@ export function crearServidorMCP(backend: Backend, opciones: OpcionesServidorMCP
         extra.signal.throwIfAborted();
         const actual = await backend.consultar(numero, extra.signal);
         if (!actual) return fallo(new ErrorBackend('NO_ENCONTRADO', `No existe el documento ${numero}.`));
+        // Con una llave de caja no se puede anular: se dice antes de pedirle al usuario que confirme.
+        if ((await backend.rol()) === 'caja') return fallo(new ErrorBackend('SOLO_ADMIN', 'Anular requiere una llave con rol admin.'));
         const dePrueba = esDocumentoDePrueba(actual);
         const negado = await confirmar(
           s,
           `¿Anular el documento ${dato(numero)}? (Art. 41) No se puede deshacer: conserva su número y queda ANULADO.\n` +
             `Motivo: ${dato(motivo)}${dePrueba ? `\n(${LEYENDA_PRUEBA})` : ''}`,
-          opciones.permitirDestructivas === true || dePrueba,
+          destructivasSinConfirmacion || dePrueba,
           extra,
+          solucionDestructivas,
         );
         if (negado) return negado;
         extra.signal.throwIfAborted();
@@ -496,6 +529,9 @@ export function crearServidorMCP(backend: Backend, opciones: OpcionesServidorMCP
     },
     async (a, extra) => {
       try {
+        // Primero lo que se puede revisar sin registrar (rol, CAI real, rango, fechas): la confirmación se pide solo
+        // si el registro puede hacerse.
+        await backend.revisarCAI(a as AutorizacionCAI);
         const negado = await confirmar(
           s,
           'Registrar esta autorización del SAR. Un CAI registrado no se puede quitar y fija la numeración. ' +
@@ -510,8 +546,9 @@ export function crearServidorMCP(backend: Backend, opciones: OpcionesServidorMCP
               ...(a.fechaAutorizacion ? [`Fecha de la resolución: ${dato(a.fechaAutorizacion)}`] : []),
               ...(a.ultimoEmitidoAntes !== undefined ? [`Último número ya emitido fuera de este sistema: ${dato(a.ultimoEmitidoAntes)}`] : []),
             ].join('\n'),
-          opciones.permitirDestructivas === true || esCAIDemo(a.cai),
+          destructivasSinConfirmacion || esCAIDemo(a.cai),
           extra,
+          solucionDestructivas,
         );
         if (negado) return negado;
         extra.signal.throwIfAborted();
@@ -571,6 +608,8 @@ export function crearServidorMCP(backend: Backend, opciones: OpcionesServidorMCP
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ desde, hasta }) => {
+      const periodo = problemasDePeriodo(desde, hasta);
+      if (periodo.length) return falloDeArgumentos(periodo);
       let libro;
       try {
         libro = await backend.libroVentas(desde, hasta);
@@ -579,11 +618,52 @@ export function crearServidorMCP(backend: Backend, opciones: OpcionesServidorMCP
       }
       // Los documentos de prueba no entran en el libro (no tienen valor fiscal): se dice cuántos quedaron fuera.
       const excluidos = libro.excluidos ?? 0;
-      const fuera = excluidos ? `\n${excluidos} documento${excluidos === 1 ? '' : 's'} de prueba no entra${excluidos === 1 ? '' : 'n'} en el libro (${LEYENDA_PRUEBA}).` : '';
+      const fuera = excluidos ? `\n${excluidos} documento${excluidos === 1 ? '' : 's'} de prueba no entra${excluidos === 1 ? '' : 'n'} en el libro (${LEYENDA_PRUEBA}); para verlos, usa listar_documentos.` : '';
+      const n = libro.filas.length;
       return okConDatos(
-        `Libro de ventas ${desde} a ${hasta}: ${libro.filas.length} documentos.${fuera}\n${comoDatos(JSON.stringify(libro.resumen), 'Resumen del libro de ventas')}`,
+        `Libro de ventas ${desde} a ${hasta}: ${n} documento${n === 1 ? '' : 's'}.${fuera}\n${comoDatos(JSON.stringify(libro.resumen), 'Resumen del libro de ventas')}`,
         libro as Record<string, unknown>,
       );
+    },
+  );
+
+  s.registerTool(
+    'listar_documentos',
+    {
+      title: 'Listar documentos',
+      description:
+        'Documentos emitidos en un período (también los de prueba y los anulados), por fecha y número: número, estado, ' +
+        `fecha y total. Sin fechas, los últimos ${DIAS_LISTA} días. Para ver uno completo, usa consultar_documento.`,
+      inputSchema: {
+        desde: Fecha.optional().describe(`Desde (YYYY-MM-DD). Por defecto, ${DIAS_LISTA} días antes de hasta.`),
+        hasta: Fecha.optional().describe('Hasta (YYYY-MM-DD), inclusive. Por defecto, hoy.'),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async (a, { signal }) => {
+      const hasta = a.hasta ?? fechaHonduras(new Date());
+      const desde = a.desde ?? (esFechaValida(hasta) ? new Date(Date.parse(`${hasta}T00:00:00Z`) - (DIAS_LISTA - 1) * 86_400_000).toISOString().slice(0, 10) : hasta);
+      const periodo = problemasDePeriodo(desde, hasta);
+      if (periodo.length) return falloDeArgumentos(periodo);
+      let lista;
+      try {
+        signal.throwIfAborted();
+        lista = await backend.listarDocumentos(desde, hasta, MAX_LISTA, signal);
+      } catch (e) {
+        return fallo(e);
+      }
+      const { documentos, hayMas } = lista;
+      const n = documentos.length;
+      const encabezado = `Documentos del ${desde} al ${hasta}: ${n}${hayMas ? ` (los primeros ${MAX_LISTA}; hay más: acorta el período)` : ''}.`;
+      if (!n) return ok(`${encabezado} No hay documentos en ese período.`, { documentos: [], hayMas, desde, hasta });
+      const lineas = documentos.map(
+        (d) => `${d.numero} · ${d.nombreDocumento} · ${d.estado} · ${d.fechaEmision} · total L ${d.totales.total.toFixed(2)}${esDocumentoDePrueba(d) ? ` · ${LEYENDA_PRUEBA}` : ''} · ${d.cliente?.nombreImpreso ?? ''}`,
+      );
+      const resumenes = documentos.map((d) => ({
+        numero: d.numero, tipoDocumento: d.tipoDocumento, nombreDocumento: d.nombreDocumento, estado: d.estado, fechaEmision: d.fechaEmision,
+        total: d.totales.total, cliente: d.cliente?.nombreImpreso ?? null, prueba: esDocumentoDePrueba(d),
+      }));
+      return okConDatos(`${encabezado}\n${comoDatos(lineas.join('\n'))}`, { documentos: resumenes, hayMas, desde, hasta });
     },
   );
 

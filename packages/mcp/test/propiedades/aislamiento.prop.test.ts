@@ -4,7 +4,8 @@
  * Tres tenants comparten a propósito el CAI ficticio (misma marca), el punto y la serie, así que sus documentos tienen
  * los mismos números. Cada uno se conecta con su token del MCP (una llave `solo_mcp`, como la que crea la API). Cada
  * caso genera de 1 a 8 operaciones por las herramientas (emitir, nota de crédito, consultar, anular, estado del CAI,
- * libro de ventas) y por intentos de usar la sesión de otro tenant con el token o la llave propia (Bearer).
+ * libro de ventas; el token es de una llave de caja, así que `anular_documento` se niega y la anulación va por la API con
+ * la llave admin del mismo tenant) y por intentos de usar la sesión de otro tenant con el token o la llave propia (Bearer).
  * Se comprueba:
  * - ninguna respuesta contiene datos de otro tenant (cada tenant marca sus líneas y su cliente con su nombre);
  * - consultar un número que solo existe en otro tenant es NO_ENCONTRADO; si existe en ambos, se ve el propio;
@@ -19,7 +20,7 @@ import { generarTokenMcp } from '@factura-hn/api';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { corridas, fc, TIEMPO } from '../../../core/test/propiedades/config';
 import { cerrarPool, poolPrueba, URL_PG } from '../../../api/test/ayuda';
-import { appPropiedades, tenantPrueba } from '../../../api/test/propiedades/entorno';
+import { appPropiedades, tenantPrueba, type TenantPrueba } from '../../../api/test/propiedades/entorno';
 import { servirMcpHttp } from '../../src/http';
 
 const conPostgres = URL_PG ? describe : describe.skip;
@@ -48,6 +49,8 @@ interface Conexion {
   sesion: string;
   token: string;
   llave: string;
+  /** La API con la llave admin del tenant: el token del MCP es de caja y no anula. */
+  admin: TenantPrueba['admin'];
 }
 
 /** Número de documento de la serie 000-001 del tipo indicado. */
@@ -99,13 +102,13 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
       const t = await tenantPrueba(app, ['001'], marca);
       const { token, llave, prefijo, hash } = generarTokenMcp('prueba');
       await pool.query(
-        "INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, solo_mcp) VALUES ($1, $2, $3, 'admin', 'MCP de prueba', true)",
+        "INSERT INTO api_llaves (prefijo, tenant, hash, rol, nombre, establecimiento, punto_emision, solo_mcp) VALUES ($1, $2, $3, 'caja', 'MCP de prueba', '000', '001', true)",
         [prefijo, t.tenant, hash],
       );
       const transporte = new StreamableHTTPClientTransport(new URL(`${mcp.url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } });
       const cliente = new Client({ name: 'asistente', version: '1.0.0' });
       await cliente.connect(transporte);
-      conexiones.push({ cliente, sesion: transporte.sessionId!, token, llave });
+      conexiones.push({ cliente, sesion: transporte.sessionId!, token, llave, admin: t.admin });
     }
   }, TIEMPO * 10);
   afterAll(async () => {
@@ -212,16 +215,21 @@ conPostgres('aislamiento entre tenants en el MCP remoto', () => {
               const lista = [...candidatos('01'), ...candidatos('06')];
               const numero = lista[a.indice % lista.length]!;
               const propio = modelo[t]!.get(numero);
+              // El token del MCP es de una llave de caja: no anula, ni lo propio ni lo ajeno.
               r = await llamar(t, 'anular_documento', { numero, motivo: `Anulación ${NOMBRES[t]}` });
+              expect(r.isError, contexto).toBe(true);
+              const respuesta = await conexiones[t]!.admin('POST', `/v1/documentos/${numero}/anular`, { motivo: `Anulación ${NOMBRES[t]}` });
+              const cuerpo = await respuesta.text();
+              expect(cuerpo, contexto).not.toMatch(new RegExp(NOMBRES.filter((_, j) => j !== t).join('|')));
               if (propio && propio.estado === 'EMITIDO' && propio.notas === 0) {
-                expect(r.isError, `${contexto}: ${r.content[0]?.text}`).toBeFalsy();
-                expect(documentoDe(r)!.estado, contexto).toBe('ANULADO');
+                expect(respuesta.status, `${contexto}: ${cuerpo.slice(0, 200)}`).toBe(200);
+                expect(JSON.parse(cuerpo).documento.estado, contexto).toBe('ANULADO');
                 propio.estado = 'ANULADO';
                 // Una nota anulada deja de contar: su original ya se puede anular (Art. 41).
                 if (propio.original) modelo[t]!.get(propio.original)!.notas--;
               } else {
-                expect(r.isError, contexto).toBe(true);
-                if (!propio) expect(r.content[0]!.text, contexto).toMatch(/NO_ENCONTRADO|No existe/);
+                expect(respuesta.status, contexto).toBeGreaterThanOrEqual(400);
+                if (!propio) expect([404, 422], contexto).toContain(respuesta.status);
               }
               tocados.add(numero);
               break;

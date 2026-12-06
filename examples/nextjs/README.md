@@ -44,3 +44,5 @@ punto de emisión), `FHN_SECRETO_ENLACES` (32+ caracteres aleatorios, firma los 
 prueba. Antes de emitir o de servir un PDF, consulta `GET /v1/sesion` con la misma llave; si no devuelve
 `modoTenant: prueba`, la operación se bloquea. Para integrarlo en una aplicación real, autentica al usuario y
 autoriza cada emisión y cada lectura de factura.
+
+Documentación: [guía de la API](https://augustomelara-dev.github.io/factura-hn/guias/api/).
