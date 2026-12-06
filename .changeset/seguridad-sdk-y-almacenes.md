@@ -40,6 +40,6 @@ Además:
   - El tipo de la referencia se valida antes de bloquear la serie.
 - **Bloqueos:** dos notas de débito cruzadas entre series bloquean las series en el mismo orden, sin
   interbloquearse.
-- **Esquema:** se aplica completo o no se aplica (SQLite con `SAVEPOINT`).
+- **Esquema:** se aplica completo o no se aplica (en SQLite, dentro de una transacción con bloqueo de escritura).
 - **CLI:** `npx factura-hn init` y `demo` no escriben a través de enlaces simbólicos ni de enlaces duros, y no
   pisan un archivo creado entre la comprobación y la escritura. Dos ejecuciones a la vez no se mezclan.

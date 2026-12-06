@@ -45,7 +45,7 @@ redirecciones. Tipos nuevos de la paginación (`limite`, `cursor`) de llaves, we
 **Cambios incompatibles del MCP:**
 
 - **Token en la URL:** por HTTP, la ruta con el token en la URL (`/mcp/<token>`) ya no abre sesión por defecto.
-  `FHN_MCP_URL_LEGADA=1` la habilita.
+  `FHN_MCP_URL_LEGADA=1` la habilita, solo para tokens de llaves de caja.
 - **Confirmación al emitir:** emitir una factura o una nota de crédito real pide confirmación al usuario
   (elicitación). En un cliente que no la ofrece, se niega salvo con `FHN_MCP_PERMITIR_EMISIONES_SIN_CONFIRMACION=1`.
   Una llamada cancelada mientras espera la confirmación no escribe.

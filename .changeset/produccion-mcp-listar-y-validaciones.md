@@ -15,5 +15,5 @@ Nueva herramienta `listar_documentos` (8 en total): lista los documentos de un p
 
 **Cambios incompatibles:**
 
-- Por HTTP, la URL `/mcp/<token>` solo acepta tokens de una llave de caja: un token de una llave admin responde 403.
-  Trata esa URL como una contraseña.
+- Por HTTP, un token del MCP (`fhnmcp_…`) solo vale si es de una llave de caja, por la URL `/mcp/<token>` o como
+  Bearer: el de una llave admin responde 403. Trata esa URL como una contraseña.
