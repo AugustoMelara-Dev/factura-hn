@@ -27,7 +27,15 @@ import { corridas, fc, TIEMPO } from '../../../core/test/propiedades/config';
 import { caiFicticio, EMISOR } from '../../../core/test/propiedades/secuencias';
 import { AlmacenPostgres } from '../../src';
 
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+// node:sqlite existe desde Node 22; en Node 20 (el piso de `engines`) estas propiedades no corren.
+const nodeSqlite = (() => {
+  try {
+    return createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  } catch {
+    return null;
+  }
+})();
+const DatabaseSync = nodeSqlite?.DatabaseSync as typeof import('node:sqlite').DatabaseSync;
 const URL_PG = process.env.FHN_PG_URL;
 const ROL = 'fhn_props';
 const DIA = 86_400_000;
@@ -191,7 +199,7 @@ async function probar(c: Caso, base: Base): Promise<void> {
   }
 }
 
-describe('correlativos: concurrencia y reinicios', () => {
+describe.skipIf(!nodeSqlite)('correlativos: concurrencia y reinicios', () => {
   it('SQLite: varias conexiones al mismo archivo, cierre y reapertura', async () => {
     await fc.assert(fc.asyncProperty(caso, (c) => probar(c, baseSQLite())));
   }, TIEMPO * 20);

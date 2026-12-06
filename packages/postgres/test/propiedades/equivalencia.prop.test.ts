@@ -21,7 +21,15 @@ import { corridas, fc, TIEMPO } from '../../../core/test/propiedades/config';
 import { ejecutar, secuencias, verificarInvariantes, type Ejecucion, type Mundo, type Secuencia } from '../../../core/test/propiedades/secuencias';
 import { AlmacenPostgres } from '../../src';
 
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+// node:sqlite existe desde Node 22; en Node 20 (el piso de `engines`) estas propiedades no corren.
+const nodeSqlite = (() => {
+  try {
+    return createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  } catch {
+    return null;
+  }
+})();
+const DatabaseSync = nodeSqlite?.DatabaseSync as typeof import('node:sqlite').DatabaseSync;
 const URL_PG = process.env.FHN_PG_URL;
 if (!URL_PG) console.warn('[@factura-hn/postgres] FHN_PG_URL no está definido: la equivalencia compara solo memoria y SQLite.');
 const ROL = 'fhn_props';
@@ -92,7 +100,7 @@ async function comparar(s: Secuencia, mundos: ReadonlyArray<readonly [string, Mu
   }
 }
 
-describe('almacenes equivalentes: memoria ≡ SQLite ≡ Postgres', () => {
+describe.skipIf(!nodeSqlite)('almacenes equivalentes: memoria ≡ SQLite ≡ Postgres', () => {
   it('memoria ≡ SQLite: la misma secuencia da los mismos resultados, byte a byte, y cumple los invariantes', async () => {
     await fc.assert(
       fc.asyncProperty(secuencias({ reinicios: true }), (s) => comparar(s, [['memoria', memoria()], ['SQLite', sqlite()]])),
