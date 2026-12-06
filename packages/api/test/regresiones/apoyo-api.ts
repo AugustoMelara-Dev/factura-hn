@@ -22,7 +22,23 @@ export async function baseTemporal(): Promise<{ url: string; borrar: () => Promi
   await sql(`CREATE DATABASE ${nombre}`);
   const u = new URL(admin);
   u.pathname = `/${nombre}`;
-  return { url: u.toString(), borrar: () => sql(`DROP DATABASE IF EXISTS ${nombre} WITH (FORCE)`) };
+  const borrar = async () => {
+    // `pool.end()` resuelve antes de que se cierren los sockets; si `FORCE` corta una conexión que se está cerrando,
+    // su error llega a un cliente que el pool ya soltó, sin manejador. Se espera a que cierren y luego se fuerza.
+    const c = new pg.Client({ connectionString: admin });
+    await c.connect();
+    try {
+      for (let i = 0; i < 20; i++) {
+        const r = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1', [nombre]);
+        if (r.rows[0]!.n === 0) break;
+        await new Promise((listo) => setTimeout(listo, 100));
+      }
+      await c.query(`DROP DATABASE IF EXISTS ${nombre} WITH (FORCE)`);
+    } finally {
+      await c.end();
+    }
+  };
+  return { url: u.toString(), borrar };
 }
 
 /** Un puerto TCP libre en 127.0.0.1. */
